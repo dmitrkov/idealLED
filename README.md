@@ -183,6 +183,14 @@ python3 -m venv venv
 
 `requirements-test.txt` says what each package is for.  `pytest-homeassistant-custom-component` brings pytest and a pinned Home Assistant with it, so it decides which HA version the tests run against.  `tests/test_paint.py` also runs on its own against the pure modules (`paint.py`, `pattern.py`) when Home Assistant is not installed.
 
+## Gallery, night light and strip themes (this fork)
+
+- **Gallery** for the 20 x 20 curtain (advert type `0x0e`) and tree (`0x0d`): the light gets the effects `Галерея` and `Нічник`, and there is a card, `type: custom:ideal-led-gallery-card` with `entity: light.my_curtain`. It plays the app's built-in animations, 15 patterns in 19 palettes, drawn effects and your own GIFs, one after another, and saves presets.
+- **Actions**: `ideal_led.play_gallery` (`preset`, or `items` such as `["50", "my:spiral.ice"]` and `interval`), `ideal_led.stop_gallery`, and `ideal_led.play_strip`: a multicolour effect in chosen colours, on one strip or on several running as one.
+- **Speed**: the effect speed slider also sets the pace of patterns, drawn effects and GIFs (50 is as drawn, 25 more is twice as fast).
+- **Restart**: on/off, brightness, effect and speed are kept over a restart; `state_source` is then `restored`.
+- The thumbnails of the built-in animations are not included (they are the app maker's). Without `<config>/ideal_led_gallery/builtin/<id>.webp` the card shows numbers.
+
 ## Not supported
 
 - Discovery of current light state
