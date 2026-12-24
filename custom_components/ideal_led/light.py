@@ -329,6 +329,12 @@ class IDEALLEDLight(LightEntity, RestoreEntity):
         if ATTR_EFFECT in kwargs or ATTR_HS_COLOR in kwargs:
             self._instance.gallery_stop()
             self._instance.effect_colours = None
+            self._instance.leave_chain()
+        elif set(kwargs) == {ATTR_BRIGHTNESS} and await self._instance.chain_replay(
+            brightness=kwargs[ATTR_BRIGHTNESS]
+        ):
+            self.async_write_ha_state()
+            return
         # Serialised with pixel painting (paint_device.py), which takes the same lock
         async with self._instance.command_lock:
             LOGGER.info("Turn on called.  kwargs: "+str(kwargs))

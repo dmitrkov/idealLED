@@ -38,6 +38,9 @@ class StripMixin:
         # Running as part of a longer strip; None: not known (the strip keeps it
         # over a restart of Home Assistant)
         self._joined: bool | None = None
+        # The strips that play as one with this one, itself included, in order
+        self._chain: tuple = ()
+        self._chain_played_at = 0.0
 
     @property
     def supports_strip(self) -> bool:
@@ -52,6 +55,29 @@ class StripMixin:
         await self._write(chain_packet(False, 0, (count,)))
         await asyncio.sleep(0.1)
         self._joined = False
+        self.leave_chain()
+
+    def leave_chain(self) -> None:
+        """This strip shows something of its own: no strip follows the others now."""
+        for strip in self._chain or (self,):
+            strip._chain = ()
+
+    async def chain_replay(self, *, speed: int | None = None, brightness: int | None = None) -> bool:
+        """Change the speed or the brightness of strips that run as one, on all at once.
+
+        One by one they would start the effect at different times.  False when
+        the strip is on its own.
+        """
+        chain = self._chain
+        if not chain or any(strip._effect != self._effect or not strip.is_on for strip in chain):
+            return False
+        if (
+            speed is None and self._brightness == brightness
+            and self.loop.time() - self._chain_played_at < 3
+        ):
+            return True  # a group light asks every strip; the first one did it for all
+        await play_together(chain, self._effect, self.effect_colours, speed, brightness)
+        return True
 
 
 async def play_together(
@@ -77,6 +103,7 @@ async def play_together(
             await asyncio.sleep(0.1)
             for strip in strips:
                 strip._joined = True
+                strip._chain = tuple(strips)
         else:
             await strips[0].strip_part()
         for strip in strips:
@@ -85,6 +112,9 @@ async def play_together(
                 strip._effect_speed = speed
             strip._color_mode = ColorMode.BRIGHTNESS
         await asyncio.gather(*(strip.set_effect(effect, brightness) for strip in strips))
+        for strip in strips:
+            strip._chain_played_at = strip.loop.time()
+            strip.speed_local_callback()
     finally:
         for strip in ordered:
             strip.command_lock.release()

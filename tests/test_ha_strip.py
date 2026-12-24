@@ -1,6 +1,8 @@
 """Strip effects in chosen colours, and strips running as one."""
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 pytest.importorskip("homeassistant")
@@ -75,3 +77,51 @@ async def test_a_picture_parts_the_strip_first(hass, joined):
         assert fake.cmd_packets(b"CT") == []
     finally:
         _stop(patches)
+
+
+class _Strip(strip_device.StripMixin):
+    """Just what a chain needs, with a log of what was shown when."""
+
+    def __init__(self, mac, log) -> None:
+        self._init_strip()
+        self.mac, self.log = mac, log
+        self.command_lock, self.loop = asyncio.Lock(), asyncio.get_running_loop()
+        self.is_on, self.state_source, self.paint_led_count = True, "command", 100
+        self._advert, self._brightness, self._effect, self._effect_speed = {"led_count": 100}, 200, None, 50
+
+    async def _ensure_connected(self) -> None:
+        pass
+
+    async def _write(self, packet) -> None:
+        self.log.append((self.mac, bytes(packet[1:3])))
+
+    async def set_effect(self, effect, brightness) -> None:
+        self._effect, self._brightness = effect, brightness or self._brightness
+        self.log.append((self.mac, effect, self._effect_speed, self._brightness, self.effect_colours))
+
+    def speed_local_callback(self) -> None:
+        pass
+
+
+async def test_strips_as_one_share_speed_and_brightness(hass):
+    log = []
+    a, b = _Strip("b", log), _Strip("a", log)
+    colours = ((1, 2, 3),)
+    assert not await a.chain_replay(speed=10)
+    await strip_device.play_together((a, b), "Effect 09", colours, 60, 255)
+    log.clear()
+
+    # The slider of either strip changes both, with the same effect and colours
+    assert await b.chain_replay(speed=80)
+    shown = [entry for entry in log if entry[1] == "Effect 09"]
+    assert shown == [("b", "Effect 09", 80, 255, colours), ("a", "Effect 09", 80, 255, colours)]
+
+    # A group light sends the brightness to every strip: shown once
+    log.clear()
+    assert await a.chain_replay(brightness=100) and await b.chain_replay(brightness=100)
+    assert [entry[0] for entry in log if entry[1] == "Effect 09"] == ["b", "a"]
+    assert (a._brightness, b._brightness, a._effect_speed) == (100, 100, 80)
+
+    # One strip shows something else: both are on their own again
+    a.leave_chain()
+    assert not await b.chain_replay(speed=20)
