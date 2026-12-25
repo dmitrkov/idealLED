@@ -18,7 +18,7 @@ from typing import Any
 
 from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.components import websocket_api
-from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.storage import Store
@@ -142,6 +142,9 @@ async def async_setup_gallery(hass: HomeAssistant) -> None:
         ws_own_delete,
     ):
         websocket_api.async_register_command(hass, command)
+    hass.services.async_register(
+        DOMAIN, SERVICE_PRESETS, _async_presets, schema=vol.Schema({}), supports_response=SupportsResponse.ONLY
+    )
     await paint_api.async_register_card(hass, CARD_FILE, CARD_URL)
 
 
@@ -212,6 +215,7 @@ def async_forget_device(hass: HomeAssistant, address: str) -> None:
 
 SERVICE_PLAY = "play_gallery"
 SERVICE_STOP = "stop_gallery"
+SERVICE_PRESETS = "get_gallery_presets"
 PLAY_FIELDS = {
     vol.Exclusive("items", "what"): vol.All(
         cv.ensure_list, [vol.Coerce(str)], vol.Length(min=1, max=gallery.MAX_ITEMS)
@@ -254,6 +258,13 @@ async def _async_play(entity, call: ServiceCall) -> None:
 
 async def _async_stop(entity, call: ServiceCall) -> None:
     await _device_of(entity).gallery_finish()
+
+
+async def _async_presets(call: ServiceCall) -> ServiceResponse:
+    presets = call.hass.data[DATA_GALLERY].presets
+    return {"presets": {
+        name: {"items": list(show["items"]), "interval": show["interval"]} for name, show in presets.items()
+    }}
 
 
 # -- websocket ----------------------------------------------------------------

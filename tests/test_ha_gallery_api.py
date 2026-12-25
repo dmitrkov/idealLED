@@ -118,6 +118,17 @@ async def test_presets_and_actions(hass, hass_ws_client, curtain):
     assert answer["success"] and hass.data[gallery_api.DATA_GALLERY].presets == {}
 
 
+async def test_presets_are_readable_by_scripts(hass, hass_ws_client, curtain):
+    async def presets():
+        return await hass.services.async_call(
+            "ideal_led", "get_gallery_presets", {}, blocking=True, return_response=True)
+
+    assert await presets() == {"presets": {}}
+    client = await hass_ws_client(hass)
+    await _ask(client, "preset_save", name="Свято", items=["49", "my:snow"], interval=60)
+    assert await presets() == {"presets": {"Свято": {"items": ["49", "my:snow"], "interval": 60}}}
+
+
 async def test_gif_is_added_and_deleted(hass, hass_ws_client, curtain, folder):
     client = await hass_ws_client(hass)
     answer, _ = await _ask(client, "gif_add", name="Кіт", data=_gif())

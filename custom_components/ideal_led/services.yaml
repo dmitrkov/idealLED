@@ -117,6 +117,10 @@ stop_gallery:
       integration: ideal_led
       domain: light
 
+get_gallery_presets:
+  name: Get gallery presets
+  description: The presets saved on the gallery card, for scripts. Returns their effects and seconds per effect.
+
 play_strip:
   name: Play strip effect
   description: A multicolour effect in chosen colours. Several strips run as one long strip, in the order given.
