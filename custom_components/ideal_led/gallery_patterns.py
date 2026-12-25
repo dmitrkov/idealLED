@@ -237,6 +237,116 @@ def _zigzag(pal: _Palette) -> Shade:
     return shade
 
 
+# -- scenes for a tree: waves around it, down and up it, rain on every line ----
+
+WHITE: Rgb = (1.0, 1.0, 1.0)
+
+
+def _swell(turn: float) -> float:
+    """A wave with a wide crest and a dark but never black trough."""
+    return 0.14 + 0.86 * _wave(turn) ** 1.6
+
+
+def _around(pal: _Palette) -> Shade:
+    return lambda t, x, y: pal.at(x / SIZE + t, _swell(2 * (x / SIZE - t)))
+
+
+def _around_slant(pal: _Palette) -> Shade:
+    def shade(t, x, y):
+        place = x / SIZE + y / 26 - t
+        return pal.at(place, _swell(2 * place))
+    return shade
+
+
+def _around_cross(pal: _Palette) -> Shade:
+    def shade(t, x, y):
+        one, two = _swell(2 * (x / SIZE + y / 30 - t)), _swell(2 * (x / SIZE - y / 30 + t))
+        return _lighter(pal.at(t, one), pal.at(t + 0.5, two))
+    return shade
+
+
+def _down(pal: _Palette) -> Shade:
+    return lambda t, x, y: pal.at(y / SIZE - t, _swell(2 * (y / SIZE - t)))
+
+
+def _up(pal: _Palette) -> Shade:
+    return lambda t, x, y: pal.at(y / SIZE + t, _swell(2 * (y / SIZE + t)))
+
+
+def _tilt(x: int) -> float:
+    """How far a tilted ring hangs down on this line."""
+    return 0.17 * math.sin(TAU * x / SIZE)
+
+
+def _down_slant(pal: _Palette) -> Shade:
+    return lambda t, x, y: pal.at(y / SIZE - _tilt(x) - t, _swell(2 * (y / SIZE - _tilt(x) - t)))
+
+
+def _up_slant(pal: _Palette) -> Shade:
+    return lambda t, x, y: pal.at(y / SIZE + _tilt(x) + t, _swell(2 * (y / SIZE + _tilt(x) + t)))
+
+
+def _meet(pal: _Palette) -> Shade:
+    def shade(t, x, y):
+        return _lighter(pal.at(t, _swell(y / SIZE - t)), pal.at(t + 0.5, _swell(y / SIZE + t)))
+    return shade
+
+
+def _colours(pal: _Palette) -> Shade:
+    """The whole tree changes its colours at once, with a slight gradient."""
+    def shade(t, x, y):
+        a = TAU * x / SIZE
+        return pal.at(t + y / 60 + 0.05 * math.sin(a + TAU * t), 0.80 + 0.20 * math.sin(a - TAU * 2 * t + y / 4))
+    return shade
+
+
+def _rain(coloured: bool) -> Callable[[_Palette], Shade]:
+    def draw(pal: _Palette) -> Shade:
+        rng = random.Random(41)
+        # Every line has its own moment and pace, some lines two drops
+        starts = [(place + 0.6 * rng.random()) / SIZE for place in range(SIZE)]
+        rng.shuffle(starts)
+        lines = [[(start, rng.uniform(0.60, 0.90), rng.randrange(7))] for start in starts]
+        for line in rng.sample(range(SIZE), 8):
+            start = lines[line][0][0]
+            lines[line].append((start + 0.5, rng.uniform(0.60, 0.90), rng.randrange(7)))
+
+        def shade(t, x, y):
+            out = pal.pick(0, 0.13)
+            for start, takes, colour in lines[x]:
+                age = (t - start) % 1.0
+                behind = age / takes * (SIZE + 7) - y
+                if age < takes and 0 <= behind < 7:
+                    level = (1 - behind / 7) ** 1.3
+                    drop = pal.pick(colour) if coloured else WHITE
+                    # The head is always bright, whichever row the frame meets it on
+                    out = _lighter(out, tuple(v * min(1.0, level * 1.35) for v in drop))
+            return out
+        return shade
+    return draw
+
+
+def _flashing(draw: Callable[[_Palette], Shade]) -> Callable[[_Palette], Shade]:
+    """The scene with short white flashes at random places."""
+    def with_flashes(pal: _Palette) -> Shade:
+        under = draw(pal)
+        rng = random.Random(29)
+        places = rng.sample([(x, y) for x in range(SIZE) for y in range(SIZE)], 90)
+        # Spread over the loop, so no frame goes without
+        flashes = {place: (index + rng.random()) / len(places) for index, place in enumerate(places)}
+
+        def shade(t, x, y):
+            colour = under(t, x, y)
+            if (x, y) in flashes:
+                age = (t - flashes[(x, y)]) % 1.0
+                # Two frames at full light and one going out: a fast show leaves out every third frame
+                white = 1.0 if age < 0.10 else 0.35 if age < 0.15 else 0.0
+                return tuple(v + (1 - v) * white for v in colour)
+            return colour
+        return shade
+    return with_flashes
+
+
 PATTERNS: dict[str, tuple[str, Callable[[_Palette], Shade]]] = {
     "spiral": ("Спіраль", _spiral),
     "rise": ("Хвиля вгору", _rise),
@@ -253,6 +363,26 @@ PATTERNS: dict[str, tuple[str, Callable[[_Palette], Shade]]] = {
     "bursts": ("Салют", _bursts),
     "bars": ("Еквалайзер", _bars),
     "zigzag": ("Зигзаг", _zigzag),
+    "around": ("Хвилі по колу", _around),
+    "around_slant": ("Хвилі по діагоналі", _around_slant),
+    "around_cross": ("Перехресні хвилі", _around_cross),
+    "down": ("Хвилі вниз", _down),
+    "up": ("Хвилі вгору", _up),
+    "down_slant": ("Хвилі вниз під кутом", _down_slant),
+    "up_slant": ("Хвилі вгору під кутом", _up_slant),
+    "meet": ("Зустрічні хвилі", _meet),
+    "colours": ("Гра кольорів", _colours),
+    "rain": ("Дощ", _rain(False)),
+    "rain_colour": ("Кольоровий дощ", _rain(True)),
+    "around_flash": ("Хвилі по колу зі спалахами", _flashing(_around)),
+    "around_slant_flash": ("Діагональ зі спалахами", _flashing(_around_slant)),
+    "down_flash": ("Хвилі вниз зі спалахами", _flashing(_down)),
+    "up_flash": ("Хвилі вгору зі спалахами", _flashing(_up)),
+    "down_slant_flash": ("Вниз під кутом зі спалахами", _flashing(_down_slant)),
+    "up_slant_flash": ("Вгору під кутом зі спалахами", _flashing(_up_slant)),
+    "colours_flash": ("Гра кольорів зі спалахами", _flashing(_colours)),
+    "rain_flash": ("Дощ зі спалахами", _flashing(_rain(False))),
+    "rain_colour_flash": ("Кольоровий дощ зі спалахами", _flashing(_rain(True))),
 }
 
 

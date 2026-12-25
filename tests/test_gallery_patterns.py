@@ -44,3 +44,51 @@ def test_speed_keeps_enough_frames_and_the_night() -> None:
     assert len(gallery.paced(gallery.OwnEffect("x", (b"",) * 2, 1), 100).frames) == 2
     night = gallery.OwnEffect("x", (b"",) * 20, 4, night=True)
     assert gallery.paced(night, 100) is night
+
+
+def _levels(key):
+    """Brightness by frame, row and column."""
+    return [[[sum(frame[(y * 20 + x) * 3:(y * 20 + x) * 3 + 3]) for x in range(20)] for y in range(20)]
+            for frame in gallery_patterns.make(key).frames]
+
+
+def test_waves_around_and_along_the_tree_are_even() -> None:
+    assert all(len(set(column)) == 1 for frame in _levels("around.gold") for column in zip(*frame))
+    for key in ("down.gold", "up.gold", "meet.gold"):
+        assert all(len(set(row)) == 1 for frame in _levels(key) for row in frame)
+    for key in ("around_slant.gold", "down_slant.gold", "up_slant.gold"):
+        frame = _levels(key)[0]
+        assert any(len(set(row)) > 1 for row in frame) and any(len(set(column)) > 1 for column in zip(*frame))
+
+
+@pytest.mark.parametrize(("key", "way"), [("down.gold", 1), ("up.gold", -1), ("down_slant.gold", 1), ("up_slant.gold", -1)])
+def test_waves_go_their_way(key, way) -> None:
+    def off(a, b, move):
+        return sum(abs(a[y][x] - b[(y + move) % 20][x]) for y in range(3, 17) for x in range(20))
+    frames = _levels(key)
+    assert all(off(a, b, way) < off(a, b, -way) for a, b in zip(frames, frames[1:]))
+
+
+@pytest.mark.parametrize("key", [key for key in gallery_patterns.PATTERNS if key.endswith("_flash")])
+def test_flashes_are_short_white_and_scattered(key) -> None:
+    plain = gallery_patterns.make(f"{key.removesuffix('_flash')}.ruby").frames
+    frames = gallery_patterns.make(f"{key}.ruby").frames
+    lit = [{i for i in range(400) if min(frame[i * 3:i * 3 + 3]) > 200} - {i for i in range(400) if min(old[i * 3:i * 3 + 3]) > 200}
+           for frame, old in zip(frames, plain)]
+    assert all(2 <= len(points) <= 30 for points in lit)
+    assert max(sum(i in points for points in lit) for i in set().union(*lit)) <= 3
+    # Also at a high speed, which leaves frames out
+    fast = gallery.paced(gallery_patterns.make(f"{key}.ruby"), 90)
+    assert len(set().union(*lit)) > 25 and len(fast.frames) == 13
+
+
+def test_rain_runs_down_every_line_in_its_own_time() -> None:
+    frames = _levels("rain.ice")
+    heads = [[max(range(20), key=lambda y: frame[y][x]) for x in range(20)] for frame in frames]
+    assert all(len(set(row)) >= 6 for row in heads)
+    assert all(any(max(frame[y][x] for y in range(20)) > 500 for frame in frames) for x in range(20))
+    # Without colours: the drops are white in every palette
+    drops = {frame[i:i + 3] for frame in gallery_patterns.make("rain.ruby").frames for i in range(0, 1200, 3) if frame[i] > 240}
+    assert drops and all(min(drop) > 200 for drop in drops)
+    colours = {frame[i:i + 3] for frame in gallery_patterns.make("rain_colour.rainbow").frames for i in range(0, 1200, 3) if max(frame[i:i + 3]) > 210}
+    assert len({max(range(3), key=lambda c: drop[c]) for drop in colours}) == 3
