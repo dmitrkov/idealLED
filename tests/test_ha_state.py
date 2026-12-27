@@ -7,6 +7,7 @@ acks TURN with TURNOK.
 """
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -29,6 +30,8 @@ from test_ha_paint import (  # noqa: E402, F401
 )
 
 LIGHT = "light.curtain"
+PROXY = "AA:BB:CC:00:00:01"
+REAL_ACK_TIMEOUT = idealled.ACK_TIMEOUT
 
 
 class TurnLight(FakeLight):
@@ -55,15 +58,25 @@ def short_ack_timeout(monkeypatch):
 
 @pytest.fixture
 def heard():
-    """Drives the clock and the time the light was last heard."""
-    clock = SimpleNamespace(now=1000.0, last=1000.0)
+    """Drives the clock, the time the light was last heard, and the scanner.
+
+    `quiet` is how long ago the scanner last heard anything; None: it is gone.
+    """
+    clock = SimpleNamespace(now=1000.0, last=1000.0, quiet=1.0)
 
     def _info(*_args, **_kwargs):
         if clock.last is None:
             return None
-        return SimpleNamespace(manufacturer_data=TYPE2_ADVERT, name="ISP-ABE09B", time=clock.last)
+        return SimpleNamespace(manufacturer_data=TYPE2_ADVERT, name="ISP-ABE09B", time=clock.last, source=PROXY)
 
-    with patch.object(idealled, "monotonic_time_coarse", lambda: clock.now):
+    def _scanner(_hass, source):
+        if source != PROXY or clock.quiet is None:
+            return None
+        return SimpleNamespace(time_since_last_detection=lambda: clock.quiet)
+
+    with patch.object(idealled, "monotonic_time_coarse", lambda: clock.now), patch.object(
+        idealled.bluetooth, "async_scanner_by_source", _scanner
+    ):
         clock.info = _info
         yield clock
 
@@ -102,6 +115,85 @@ async def test_silent_then_heard_again_means_on(hass, heard):
 
         await _call(hass, "turn_on")
         assert hass.states.get(LIGHT).attributes["state_source"] == "command"
+    finally:
+        _stop(patches)
+
+
+@pytest.mark.parametrize("quiet", [None, 300.0])
+async def test_dead_scanner_is_not_a_power_cut(hass, heard, quiet):
+    """The proxy that heard the light restarted (gone) or hangs (hears nothing)."""
+    entry, instance, patches = await _setup(hass, TYPE2_ADVERT, TurnLight())
+    try:
+        await _call(hass, "turn_off")
+        _check(instance, heard, 1000, 1000)
+        heard.quiet = quiet
+        for now in range(1030, 1301, 30):
+            _check(instance, heard, now, 1000)
+        assert hass.states.get(LIGHT).state == "off"
+
+        # The scanner is back, and hears the light a little later
+        heard.quiet = 1.0
+        _check(instance, heard, 1330, 1000)
+        _check(instance, heard, 1360, 1359)
+        assert hass.states.get(LIGHT).state == "off"
+        assert hass.states.get(LIGHT).attributes["state_source"] == "command"
+
+        # A power cut after that is still seen
+        _check(instance, heard, 1360 + idealled.POWER_LOST_AFTER + 1, 1359)
+        assert hass.states.get(LIGHT).state == "unknown"
+    finally:
+        _stop(patches)
+
+
+async def test_older_home_assistant_scanner(hass, heard):
+    """Before time_since_last_detection() only the last detection time was there."""
+    entry, instance, patches = await _setup(hass, TYPE2_ADVERT, TurnLight())
+    scanner = SimpleNamespace(_last_detection=1199.0)
+    try:
+        await _call(hass, "turn_off")
+        _check(instance, heard, 1000, 1000)
+        with patch.object(idealled.bluetooth, "async_scanner_by_source", return_value=scanner):
+            _check(instance, heard, 1200, 1000)
+        assert hass.states.get(LIGHT).state == "unknown"
+    finally:
+        _stop(patches)
+
+
+async def test_command_just_after_power_came_back_counts(hass, heard):
+    """Off, sent before the next check, is not undone by "it lit up"."""
+    entry, instance, patches = await _setup(hass, TYPE2_ADVERT, TurnLight())
+    try:
+        await _call(hass, "turn_on")
+        _check(instance, heard, 1000, 1000)
+        _check(instance, heard, 1200, 1000)
+        assert hass.states.get(LIGHT).state == "unknown"
+        heard.now = 1210
+        await _call(hass, "turn_off")
+        _check(instance, heard, 1230, 1229)
+        assert hass.states.get(LIGHT).state == "off"
+    finally:
+        _stop(patches)
+
+
+@pytest.mark.parametrize(("options", "tracked"), [({}, True), ({"detect_power": False}, False)])
+async def test_power_detection_is_an_option(hass, options, tracked):
+    with patch.object(idealled, "async_track_time_interval", return_value=lambda: None) as track:
+        entry, instance, patches = await _setup(hass, TYPE2_ADVERT, TurnLight(), options)
+        _stop(patches)
+    assert track.called is tracked
+
+
+async def test_options_form_keeps_power_detection(hass):
+    entry, instance, patches = await _setup(hass, TYPE2_ADVERT, TurnLight(), {"detect_power": False})
+    try:
+        flow = await hass.config_entries.options.async_init(entry.entry_id)
+        defaults = flow["data_schema"]({})
+        assert defaults["detect_power"] is False
+        result = await hass.config_entries.options.async_configure(
+            flow["flow_id"], {"detect_power": True}
+        )
+        assert result["data"]["detect_power"] is True
+        await hass.async_block_till_done()
     finally:
         _stop(patches)
 
@@ -169,6 +261,36 @@ async def test_light_that_never_acks_turn_works_as_before(hass):
         await _call(hass, "turn_on")
         assert fake.names() == ["TURN"]
         assert hass.states.get(LIGHT).state == "on"
+    finally:
+        _stop(patches)
+
+
+async def test_light_that_never_acks_turn_is_waited_for_once(hass, monkeypatch):
+    """With the real timeout: only the first command may cost a second."""
+    monkeypatch.setattr(idealled, "ACK_TIMEOUT", REAL_ACK_TIMEOUT)
+    entry, instance, patches = await _setup(hass, TYPE2_ADVERT, TurnLight(acks_turn=False))
+    try:
+        await _call(hass, "turn_on")
+        start = time.monotonic()
+        for service in ("turn_off", "turn_on", "turn_off"):
+            await _call(hass, service)
+        assert time.monotonic() - start < REAL_ACK_TIMEOUT / 2
+        assert hass.states.get(LIGHT).state == "off"
+    finally:
+        _stop(patches)
+
+
+async def test_one_lost_first_ack_does_not_end_the_checks(hass):
+    """The first ack got lost, a later one shows that this light does ack."""
+    fake = TurnLight(lost=1)
+    entry, instance, patches = await _setup(hass, TYPE2_ADVERT, fake)
+    try:
+        await _call(hass, "turn_on")
+        await _call(hass, "turn_on")  # acked, though nothing waits for it
+        fake.clear()
+        fake.lost = 1
+        await _call(hass, "turn_off")
+        assert fake.names() == ["TURN", "TURN"]
     finally:
         _stop(patches)
 

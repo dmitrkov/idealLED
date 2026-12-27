@@ -89,6 +89,9 @@ TURN_ATTEMPTS = 3
 # out of range).  The lights advertise every few seconds.
 POWER_LOST_AFTER = 120
 PRESENCE_INTERVAL = timedelta(seconds=30)
+# A scanner that heard nothing at all for this long may be the one that is down.
+# Shorter than POWER_LOST_AFTER, so that it is noticed first.
+SCANNER_QUIET_AFTER = 60
 
 NAME_ARRAY = list(NAME_PREFIXES)
 WRITE_CMD_CHARACTERISTIC_UUIDS = ["d44bc439-abfd-45a2-b575-925416129600"]
@@ -308,8 +311,12 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
         self.state_source: str | None = None
         # Monotonic time the light was last heard or connected
         self._last_heard: float | None = None
-        # This light has answered TURN with TURNOK, so a missing ack means something
-        self._acks_turn = False
+        # The scanner (adapter or proxy) that heard it then
+        self._heard_by: str | None = None
+        # Silent for POWER_LOST_AFTER while that scanner worked
+        self._power_lost = False
+        # Whether this light answers TURN with TURNOK; None until the first try
+        self._acks_turn: bool | None = None
         # self._rgb_color = (255,0,0)
         self._hs_color = (0, 0)
         self._brightness = 255
@@ -563,6 +570,8 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
             if test(clear_data):
                 LOGGER.debug("%s: got %s", self.name, label)
                 event.set()
+        if self._is_ack(clear_data, b"TURNOK"):
+            self._acks_turn = True
         if clear_data[1:6] == b"ERROR":
             LOGGER.warning("%s: the light replied ERROR to the last command", self.name)
 
@@ -781,47 +790,6 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
 
         return _unsubscribe
 
-    @hass_callback
-    def check_presence(self, _now=None) -> None:
-        """Work out a power cut from the light's silence.
-
-        The light cannot report whether it is lit: no command asks for it, and
-        the advert is the same on and off.  But it lights up by itself when it
-        gets power, so a light that was silent and is heard again is on.  While
-        it is silent its state is unknown.  A connected light does not
-        advertise, so a connection counts as hearing it.
-        """
-        now = monotonic_time_coarse()
-        if self._client is not None and self._client.is_connected:
-            self._last_heard = now
-            return
-        info = bluetooth.async_last_service_info(self._hass, self._mac, connectable=False)
-        previous = self._last_heard
-        if info is not None and (previous is None or info.time > previous):
-            self._last_heard = info.time
-            if previous is not None and info.time - previous > POWER_LOST_AFTER:
-                LOGGER.info("%s: heard again after %.0f s, so it is on", self.name, info.time - previous)
-                self._set_state(True, "power")
-                self._notify_update()
-        elif (
-            previous is not None
-            and now - previous > POWER_LOST_AFTER
-            and self._is_on is not None
-        ):
-            LOGGER.info("%s: not heard for %.0f s, state unknown", self.name, now - previous)
-            self._set_state(None, None)
-            self._notify_update()
-
-    def async_track_presence(self) -> Callable[[], None]:
-        """Run check_presence regularly, and return the unsubscribe callback."""
-        return async_track_time_interval(
-            self._hass, self.check_presence, PRESENCE_INTERVAL, cancel_on_shutdown=True
-        )
-
-    def _set_state(self, is_on: bool | None, source: str | None) -> None:
-        self._is_on = is_on
-        self.state_source = source
-
     def refresh_command_type(self) -> None:
         """Pick up the advert device type before a command's bytes are built.
 
@@ -836,6 +804,72 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
         """
         if self.advert_device_type is None:
             self.refresh_advert()
+
+    @hass_callback
+    def check_presence(self, _now=None) -> None:
+        """Work out a power cut from the light's silence.
+
+        The light cannot report whether it is lit: no command asks for it, and
+        the advert is the same on and off.  But it lights up by itself when it
+        gets power, so a light that was silent and is heard again is on.  While
+        it is silent its state is unknown.  A connected light does not
+        advertise, so a connection counts as hearing it.
+
+        Silence only counts while the scanner that last heard the light works:
+        a proxy that restarts or hangs must not look like a power cut.
+        """
+        now = monotonic_time_coarse()
+        info = bluetooth.async_last_service_info(self._hass, self._mac, connectable=False)
+        if info is not None:
+            self._heard_by = info.source
+        previous = self._last_heard
+        if self._client is not None and self._client.is_connected:
+            self._last_heard = now
+        elif info is not None and (previous is None or info.time > previous):
+            self._last_heard = info.time
+        elif previous is None or self._power_lost:
+            return
+        elif not self._scanner_works():
+            self._last_heard = now  # nothing is known about this time
+            return
+        elif now - previous > POWER_LOST_AFTER:
+            LOGGER.info("%s: not heard for %.0f s, state unknown", self.name, now - previous)
+            self._power_lost = True
+            self._set_state(None, None)
+            self._notify_update()
+            return
+        if self._power_lost:
+            LOGGER.info("%s: heard again after a power cut, so it is on", self.name)
+            self._power_lost = False
+            self._set_state(True, "power")
+            self._notify_update()
+
+    def _scanner_works(self) -> bool:
+        """Whether the scanner that last heard the light still hears anything."""
+        if self._heard_by is None:
+            return False
+        scanner = bluetooth.async_scanner_by_source(self._hass, self._heard_by)
+        if scanner is None:
+            return False
+        if hasattr(scanner, "time_since_last_detection"):
+            quiet = scanner.time_since_last_detection()
+        else:  # older Home Assistant
+            quiet = monotonic_time_coarse() - scanner._last_detection
+        return quiet < SCANNER_QUIET_AFTER
+
+    def async_track_presence(self) -> Callable[[], None]:
+        """Run check_presence regularly, and return the unsubscribe callback."""
+        return async_track_time_interval(
+            self._hass, self.check_presence, PRESENCE_INTERVAL, cancel_on_shutdown=True
+        )
+
+    def _set_state(self, is_on: bool | None, source: str | None) -> None:
+        self._is_on = is_on
+        self.state_source = source
+        if source == "command":
+            # The light took a command, so it has power
+            self._last_heard = monotonic_time_coarse()
+            self._power_lost = False
 
     def _registry_device(self, registry):
         """This light's device registry entry, or None.
@@ -1264,11 +1298,15 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
             self._notify_update()
 
     async def _write_turn(self, packet: bytearray) -> None:
-        """Send on or off, again if a light that acks TURN did not ack it."""
+        """Send on or off, again if a light that acks TURN did not ack it.
+
+        A light that did not ack the first one is not waited for any more,
+        until it does ack one (see _notification_handler).
+        """
+        if self._command_type == "TYPE1" or self._acks_turn is False:
+            await self._write(packet)
+            return
         for _attempt in range(TURN_ATTEMPTS):
-            if self._command_type == "TYPE1":
-                await self._write(packet)
-                return
             ack = self._expect_ack("TURNOK", b"TURNOK")
             try:
                 await self._write(packet)
@@ -1276,10 +1314,10 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
                 self._ack_waiters.remove(ack)
                 raise
             if await self._wait_ack(ack):
-                self._acks_turn = True
                 return
-            if not self._acks_turn:
-                return  # may be a light that never acks TURN
+            if self._acks_turn is None:
+                self._acks_turn = False
+                return
         self._set_state(None, None)
         self._notify_update()
         raise HomeAssistantError(f"{self.name} did not confirm the command")
@@ -1307,9 +1345,9 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
         LOGGER.debug("%s: Update in ideal led called", self.name)
         try:
             await self._ensure_connected()
-            self._is_on = False
+            self._set_state(False, None)
         except Exception as error:
-            self._is_on = None  # failed to connect, this should mark it as unavailable
+            self._set_state(None, None)  # failed to connect, this should mark it as unavailable
             LOGGER.error("Error getting status: %s", error)
             track = traceback.format_exc()
             LOGGER.debug(track)
