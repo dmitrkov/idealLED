@@ -88,3 +88,29 @@ def test_big_gif() -> None:
 def test_thumbnail_is_animated() -> None:
     with Image.open(io.BytesIO(gallery_effects.thumbnail(EFFECTS["snow"]))) as image:
         assert image.size == (20, 20) and image.n_frames == gallery.MAX_FRAMES
+
+
+def test_gif_frames_times_pixels_are_limited(monkeypatch) -> None:
+    """Each may be fine alone: 1000 frames of 4 megapixels fit into 2.5 MB."""
+    gif = _gif([Image.new("RGB", (80, 40), (0, index * 5, 0)) for index in range(50)])
+    monkeypatch.setattr(gallery_effects, "MAX_GIF_TOTAL", 50 * 80 * 40)
+    assert gallery_effects.effect_from_gif(gif, "x")
+    monkeypatch.setattr(gallery_effects, "MAX_GIF_TOTAL", 50 * 80 * 40 - 1)
+    with pytest.raises(ValueError, match="завеликий"):
+        gallery_effects.effect_from_gif(gif, "x")
+
+
+def test_gif_is_read_only_as_far_as_needed(monkeypatch) -> None:
+    gif = _gif([Image.new("RGB", (30, 30), (0, index * 5, 0)) for index in range(39)], duration=100)
+    read = []
+    real = gallery_effects.ImageSequence.Iterator
+
+    def counting(image):
+        for frame in real(image):
+            read.append(1)
+            yield frame
+
+    monkeypatch.setattr(gallery_effects.ImageSequence, "Iterator", counting)
+    effect = gallery_effects.effect_from_gif(gif, "x")
+    assert len(read) == 38  # 19 * 39 // 20 is the last one wanted
+    assert effect.step == 2  # 39 x 100 ms over 20 frames

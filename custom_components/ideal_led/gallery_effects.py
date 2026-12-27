@@ -12,6 +12,15 @@ import math
 import random
 from collections.abc import Callable
 
+try:
+    from PIL import Image, ImageSequence, UnidentifiedImageError
+except ImportError:
+    # Home Assistant ships it.  Not a requirement in the manifest: one that
+    # can't be installed would stop every light, and only the gallery needs it
+    HAS_PILLOW = False
+else:
+    HAS_PILLOW = True
+
 from .gallery import CURTAIN, MAX_FRAMES, SIZE, TREE, OwnEffect
 
 Rgb = tuple[float, float, float]
@@ -20,6 +29,7 @@ Shade = Callable[[float, int, int], Rgb]
 MAX_GIF_BYTES = 2_500_000
 MAX_GIF_FRAMES = 1000
 MAX_GIF_PIXELS = 4_000_000
+MAX_GIF_TOTAL = 100_000_000  # frames x pixels: every frame has to be decoded
 TAU = math.tau
 
 
@@ -378,17 +388,16 @@ def effect_from_gif(data: bytes, name: str) -> OwnEffect:
 
     ValueError when it is not a usable GIF.
     """
-    from PIL import Image, ImageSequence, UnidentifiedImageError
-
     if len(data) > MAX_GIF_BYTES:
         raise ValueError("файл завеликий: до 2,5 МБ")
     try:
         with Image.open(io.BytesIO(data), formats=("GIF",)) as image:
             count = getattr(image, "n_frames", 1)
-            if count > MAX_GIF_FRAMES or image.width * image.height > MAX_GIF_PIXELS:
+            pixels = image.width * image.height
+            if count > MAX_GIF_FRAMES or pixels > MAX_GIF_PIXELS or count * pixels > MAX_GIF_TOTAL:
                 raise ValueError("GIF завеликий: забагато кадрів або точок")
             keep = min(count, MAX_FRAMES)
-            wanted = {index * count // keep for index in range(keep)}
+            wanted = [index * count // keep for index in range(keep)]
             side = min(image.size)
             left, top = (image.width - side) // 2, (image.height - side) // 2
             frames, duration = [], 0
@@ -399,18 +408,18 @@ def effect_from_gif(data: bytes, name: str) -> OwnEffect:
                     black = Image.new("RGBA", rgba.size, (0, 0, 0, 255))
                     small = Image.alpha_composite(black, rgba).convert("RGB")
                     frames.append(small.resize((SIZE, SIZE), Image.Resampling.BOX).tobytes())
+                if index == wanted[-1]:
+                    break
     except (UnidentifiedImageError, OSError, SyntaxError, EOFError, Image.DecompressionBombError) as err:
         raise ValueError("це не GIF або файл пошкоджено") from err
     if len(frames) == 1:
         frames *= 2  # a still picture: the light wants an animation
-    step = max(1, min(10, round(duration / keep / 100)))
+    step = max(1, min(10, round(duration * count / (wanted[-1] + 1) / keep / 100)))
     return OwnEffect(name, tuple(frames), step, removable=True)
 
 
 def thumbnail(effect: OwnEffect) -> bytes:
     """The effect as an animated WebP, for the card."""
-    from PIL import Image
-
     images = [Image.frombytes("RGB", (SIZE, SIZE), frame) for frame in effect.frames]
     out = io.BytesIO()
     images[0].save(out, "WEBP", save_all=True, append_images=images[1:], lossless=True,

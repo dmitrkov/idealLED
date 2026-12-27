@@ -61,7 +61,7 @@ async def test_others_start_off_as_before(hass, before):
     ("play_strip", {"effect": "Effect 09"}), ("set_paint_pattern", {"pattern": "#FF0000*5"}),
 ])
 async def test_a_command_counts_after_a_restart(hass, service, data):
-    """An automation turns off what was not commanded: not a light that got a theme."""
+    """An automation turns off what was not commanded: not a light that got a theme or a picture."""
     _before(hass, "on", brightness=120, effect="Effect 09")
     _entry, _instance, patches = await _setup(hass, TYPE2_ADVERT, FakeLight())
     try:

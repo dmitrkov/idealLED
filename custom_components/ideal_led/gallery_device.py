@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 
 from homeassistant.components.light import ColorMode
 from bluetooth_data_tools import monotonic_time_coarse
 
-from . import gallery, paint
+from . import gallery, gallery_effects, paint
 from .gallery import GALLERY_EFFECT, NIGHT_EFFECT, GalleryError, GalleryShow, OwnEffect
 
 LOGGER = logging.getLogger(__name__)
@@ -28,7 +28,10 @@ MAX_FAILURES = 3
 SPEED_REST = 1.5
 NIGHT_BRIGHTNESS = 38  # 15 %
 FAST_INTERVAL = 6  # x 1.25 ms, the shortest Bluetooth allows
-FAST_TIMEOUT = 800  # x 10 ms
+# What Home Assistant itself sets once a connection is up (habluetooth MEDIUM_*).
+# There is no way to ask for the current values.
+NORMAL_INTERVAL = (7, 9)
+INTERVAL_TIMEOUT = 800  # x 10 ms
 
 
 class GalleryInterrupted(Exception):
@@ -77,6 +80,8 @@ class GalleryMixin:
         self.gallery_progress: int | None = None
         # The own effects by key; set by gallery_api
         self.own_effects: Mapping[str, OwnEffect] = {}
+        # Draws and reads them, once; set by gallery_api
+        self.load_own_effects: Callable[[], Awaitable[None]] | None = None
         self._gallery_run: _Run | None = None
         self._gallery_speed_timer: asyncio.TimerHandle | None = None
         self._gallery_listeners: list[Callable[[], None]] = []
@@ -92,7 +97,7 @@ class GalleryMixin:
 
     @property
     def supports_gallery(self) -> bool:
-        return self.gallery_kind is not None
+        return gallery_effects.HAS_PILLOW and self.gallery_kind is not None
 
     @property
     def gallery_active(self) -> bool:
@@ -107,6 +112,11 @@ class GalleryMixin:
         """What is showing, when Home Assistant knows it."""
         run = self._gallery_run
         return run.item if self.gallery_active and run and not run.automatic else None
+
+    async def gallery_load(self, show: GalleryShow | None) -> None:
+        """Have the own effects ready when the show needs any."""
+        if self.load_own_effects and show and any(map(gallery.is_own, show.items)):
+            await self.load_own_effects()
 
     def add_gallery_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
         self._gallery_listeners.append(listener)
@@ -134,6 +144,7 @@ class GalleryMixin:
         self.refresh_command_type()
         if not self.supports_gallery:
             raise GalleryError(f"{self.name}: галерея не підтримується")
+        await self.gallery_load(show or self.gallery_shows.get(mode))
         previous = self._gallery_run
         index = previous.index if previous and show is None and self.gallery_mode == mode else 0
         show = show or self.gallery_shows.get(mode)
@@ -311,6 +322,7 @@ class GalleryMixin:
                 bytes(int(item) for item in run.show.items), b"PLAREOK", gallery.play_end_packet(),
             )
         elif gallery.is_own(run.item):
+            await self.gallery_load(run.show)
             # May have to be drawn first
             effect = await self._hass.async_add_executor_job(
                 self.own_effects.get, run.item[len(gallery.OWN_PREFIX):]
@@ -338,9 +350,6 @@ class GalleryMixin:
             if wait > 0:
                 await asyncio.sleep(wait)
 
-        if name == "MANY":
-            await self._gallery_speed_up()
-
         def progress(done: int, total: int) -> None:
             run.check()
             percent = done * 100 // total
@@ -351,21 +360,25 @@ class GalleryMixin:
         started = f"{name}OK".encode()
         finished = {"PLAY": b"PLACPOK", "MANY": b"MANCPOK"}[name]
         try:
+            if name == "MANY":
+                # Every frame waits for its ack, and through a proxy the
+                # connection otherwise stays at a slow interval
+                await self._gallery_interval(FAST_INTERVAL, FAST_INTERVAL)
             await self._type1_upload(start, started, data, acked, end, finished, progress)
         finally:
+            if name == "MANY":
+                # A proxy shares its radio with other devices
+                await self._gallery_interval(*NORMAL_INTERVAL)
             if self.gallery_progress is not None:
                 self.gallery_progress = None
                 self._gallery_changed()
 
-    async def _gallery_speed_up(self) -> None:
-        """Ask for a short connection interval: every frame waits for its ack.
-
-        Through a proxy the connection otherwise stays at a slow interval.
-        """
+    async def _gallery_interval(self, shortest: int, longest: int) -> None:
+        """Ask for a connection interval, in 1.25 ms."""
         change = getattr(self._client, "set_connection_params", None)
         if change is None:
             return
         try:
-            await change(FAST_INTERVAL, FAST_INTERVAL, 0, FAST_TIMEOUT)
-        except Exception as err:  # noqa: BLE001 - only slower without it
-            LOGGER.debug("%s: could not speed up the connection: %s", self.name, err)
+            await change(shortest, longest, 0, INTERVAL_TIMEOUT)
+        except Exception as err:  # noqa: BLE001 - the upload works without it
+            LOGGER.debug("%s: could not change the connection interval: %s", self.name, err)

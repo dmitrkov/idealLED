@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -71,6 +72,7 @@ async def curtain(hass):
     fake = Curtain()
     entry, instance, patches = await _setup(hass, CURTAIN_ADVERT, fake)
     instance.own_effects = OWN
+    instance.load_own_effects = None  # test_ha_gallery_api.py
     fake.clear()
     fake.entry = entry
     yield fake
@@ -279,7 +281,10 @@ async def test_own_effect_waits_until_the_last_one_runs(hass, curtain, monkeypat
         await _light(hass, "turn_off")
     elif before == "anim":
         await instance.gallery_play(GALLERY_EFFECT, GalleryShow(("50",)))
-    instance._effect_restarted_at = gallery_device.monotonic_time_coarse() - (0 if before in ("anim", "connected") else 60)
+    now = gallery_device.monotonic_time_coarse()  # stands still, however slow the test runs
+    monkeypatch.setattr(gallery_device, "monotonic_time_coarse", lambda: now)
+    monkeypatch.setattr(idealled, "monotonic_time_coarse", lambda: now)
+    instance._effect_restarted_at = now - (0 if before in ("anim", "connected") else 60)
     waits = []
     real_sleep = asyncio.sleep
 
@@ -314,6 +319,7 @@ async def test_the_tree_mirrors_own_effects(hass):
         assert instance.gallery_kind == gallery.TREE
         frame = bytearray(1200)
         frame[0:3] = b"\xff\xff\xff"  # the top left LED
+        instance.load_own_effects = None
         instance.own_effects = {"dot": OwnEffect("x", (bytes(frame),) * 2)}
         fake.clear()
         await instance.gallery_play(GALLERY_EFFECT, GalleryShow(("my:dot",)))
@@ -321,3 +327,31 @@ async def test_the_tree_mirrors_own_effects(hass):
         assert data[19 * 60:19 * 60 + 3] == b"\xff\xff\xff" and not any(data[:60])
     finally:
         _stop(patches)
+
+
+@pytest.mark.parametrize("errors", [0, 2])
+async def test_the_connection_interval_is_put_back(hass, curtain, monkeypatch, errors):
+    """A proxy shares its radio, so the shortest interval is only for the upload."""
+    asked = []
+
+    async def set_connection_params(*params):
+        asked.append((params, curtain.names().count("MANCP")))
+
+    instance = curtain.instance
+    client = SimpleNamespace(mtu_size=247, is_connected=True, set_connection_params=set_connection_params)
+
+    async def connected():
+        instance._client = client
+
+    monkeypatch.setattr(instance, "_ensure_connected", connected)
+    curtain.errors = errors
+    try:
+        await instance.gallery_play(GALLERY_EFFECT, GalleryShow(("my:snow",)))
+    except gallery.GalleryError:
+        assert errors
+    assert asked[0] == ((6, 6, 0, 800), 0)
+    assert asked[-1] == ((7, 9, 0, 800), 0 if errors else 1)
+    asked.clear()
+    await instance.gallery_play(GALLERY_EFFECT, GalleryShow(("50",)))
+    assert asked == []
+    instance._client = None

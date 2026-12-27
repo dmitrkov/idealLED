@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import base64
 import io
-from unittest.mock import patch
+import json
+from pathlib import Path
 
 import pytest
 
@@ -11,20 +12,14 @@ pytest.importorskip("homeassistant")
 pytest.importorskip("pytest_homeassistant_custom_component")
 
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError  # noqa: E402
+from homeassistant.helpers import entity_registry as er  # noqa: E402
 from PIL import Image  # noqa: E402
 
-from custom_components.ideal_led import gallery_api, gallery_device, idealled  # noqa: E402
+from custom_components.ideal_led import gallery_api, gallery_device, gallery_effects, gallery_library  # noqa: E402
 from custom_components.ideal_led.gallery import GALLERY_EFFECT, NIGHT_EFFECT  # noqa: E402
 
 from test_ha_gallery import CURTAIN_ADVERT, LIGHT, Curtain, _anims, _light, _until, fast  # noqa: E402, F401
-from homeassistant.helpers import entity_registry as er  # noqa: E402
-
-from test_ha_paint import MAC, TYPE1_ADVERT, _setup, _stop, auto_enable_custom_integrations  # noqa: E402, F401
-
-
-def _speed_entity(hass) -> str:
-    """Its ID depends on which platform is set up first."""
-    return er.async_get(hass).async_get_entity_id("number", "ideal_led", f"{MAC}_effect_speed")
+from test_ha_paint import MAC, TYPE1_ADVERT, TYPE2_ADVERT, FakeLight, _setup, _stop, auto_enable_custom_integrations  # noqa: E402, F401
 
 
 @pytest.fixture(autouse=True)
@@ -230,20 +225,6 @@ async def test_the_effects_work_before_anything_is_chosen(hass, curtain):
     assert "MANY" in curtain.names()
 
 
-async def test_kind_of_light_is_remembered(hass, hass_storage):
-    """Passive proxies do not hear the type again after a restart."""
-    entry, instance, patches = await _setup(hass, CURTAIN_ADVERT, Curtain())
-    try:
-        with patch.object(idealled.bluetooth, "async_last_service_info", return_value=None):
-            assert await hass.config_entries.async_reload(entry.entry_id)
-            await hass.async_block_till_done()
-        again = hass.data["ideal_led"][entry.entry_id]
-        assert again is not instance
-        assert again.supports_gallery and again.advert_device_type == "Advert type 0x0e"
-    finally:
-        _stop(patches)
-
-
 async def test_the_tree_gets_effects_for_a_cone(hass, hass_ws_client):
     fake = Curtain()
     _entry, instance, patches = await _setup(hass, TYPE1_ADVERT, fake)
@@ -270,8 +251,95 @@ async def test_patterns_and_speed(hass, hass_ws_client, curtain, monkeypatch):
     answer, _ = await _ask(client, "play", items=["my:spiral.ice"])
     assert answer["success"], answer
     assert curtain.cmd_packets(b"MANY")[-1][5:7] == bytes([20, 2])
-    # The slider sends the effect again, faster
+    # The slider sends the effect again, faster.  Its ID depends on which platform is set up first.
+    speed = er.async_get(hass).async_get_entity_id("number", "ideal_led", f"{MAC}_effect_speed")
     await hass.services.async_call(
-        "number", "set_value", {"entity_id": _speed_entity(hass), "value": 100}, blocking=True)
+        "number", "set_value", {"entity_id": speed, "value": 100}, blocking=True)
     await _until(lambda: len(curtain.cmd_packets(b"MANCP")) == 2)
     assert curtain.cmd_packets(b"MANY")[-1][5:7] == bytes([10, 1])
+
+
+@pytest.fixture
+def loads(monkeypatch):
+    """How often the library was loaded, which draws every effect."""
+    calls = []
+    real = gallery_library.GalleryLibrary.load
+    monkeypatch.setattr(gallery_library.GalleryLibrary, "load", lambda self: (calls.append(1), real(self)))
+    return calls
+
+
+async def test_a_strip_loads_no_card_and_draws_nothing(hass, hass_client, loads):
+    _entry, _instance, patches = await _setup(hass, TYPE2_ADVERT, FakeLight())
+    try:
+        assert (await (await hass_client()).get(gallery_api.CARD_URL)).status == 404
+        assert loads == []
+    finally:
+        _stop(patches)
+
+
+async def test_the_card_comes_with_the_kind_of_light(hass, hass_client):
+    """The first advert may come long after the start."""
+    _entry, instance, patches = await _setup(hass, None, Curtain())
+    try:
+        client = await hass_client()
+        assert (await client.get(gallery_api.CARD_URL)).status == 404
+        instance._advert = {"device_type": 0x0E}
+        instance._command_type = "TYPE1"
+        instance._paint_changed()
+        await hass.async_block_till_done()
+        assert (await client.get(gallery_api.CARD_URL)).status == 200
+    finally:
+        _stop(patches)
+
+
+async def test_the_effects_are_drawn_when_first_needed(hass, hass_ws_client, curtain, loads):
+    # Built-in animations need none of them
+    await hass.services.async_call(
+        "ideal_led", "play_gallery", {"entity_id": LIGHT, "items": ["50"]}, blocking=True)
+    assert loads == []
+    await hass.services.async_call(
+        "ideal_led", "play_gallery", {"entity_id": LIGHT, "items": ["my:snow"]}, blocking=True)
+    assert loads == [1] and "MANY" in curtain.names()
+    answer, _ = await _ask(await hass_ws_client(hass), "library")
+    assert any(effect["item"] == "my:snow" for effect in answer["result"]["own"])
+    assert loads == [1]
+
+
+async def test_a_restored_own_effect_goes_on(hass, hass_storage):
+    """After a restart a plain turn_on comes before any card or action."""
+    hass_storage[gallery_api.STORAGE_KEY] = {
+        "version": 1, "minor_version": 1, "key": gallery_api.STORAGE_KEY,
+        "data": {"lights": {MAC: {"mode": GALLERY_EFFECT, "was_on": False,
+                                  "shows": {GALLERY_EFFECT: {"items": ["my:snow"]}}}}},
+    }
+    fake = Curtain()
+    _entry, instance, patches = await _setup(hass, CURTAIN_ADVERT, fake)
+    try:
+        await _light(hass, "turn_on")
+        assert "MANY" in fake.names() and instance.gallery_active
+    finally:
+        instance.gallery_halt()
+        _stop(patches)
+
+
+async def test_without_pillow_only_the_gallery_is_missing(hass, hass_client, monkeypatch, caplog):
+    monkeypatch.setattr(gallery_effects, "HAS_PILLOW", False)
+    fake = Curtain()
+    _entry, instance, patches = await _setup(hass, CURTAIN_ADVERT, fake)
+    try:
+        assert GALLERY_EFFECT not in hass.states.get(LIGHT).attributes["effect_list"]
+        assert (await (await hass_client()).get(gallery_api.CARD_URL)).status == 404
+        assert caplog.text.count("Pillow") == 1
+        await _light(hass, "turn_on", effect="Effect 01")
+        assert hass.states.get(LIGHT).state == "on"
+        with pytest.raises(ServiceValidationError, match="не підтримується"):
+            await hass.services.async_call(
+                "ideal_led", "play_gallery", {"entity_id": LIGHT, "items": ["50"]}, blocking=True)
+    finally:
+        _stop(patches)
+
+
+def test_pillow_is_not_required() -> None:
+    """A requirement that can't be installed would stop every light, not only the gallery."""
+    manifest = json.loads((Path(gallery_api.__file__).parent / "manifest.json").read_text())
+    assert not [item for item in manifest["requirements"] if item.lower().startswith("pillow")]

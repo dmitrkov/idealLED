@@ -10,6 +10,7 @@ so it goes on after a restart: the light can't tell what it is showing.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 from collections.abc import Callable
@@ -23,7 +24,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.storage import Store
 
-from . import gallery, paint_api
+from . import gallery, gallery_effects, paint_api
 from .const import DOMAIN
 from .gallery import GALLERY_EFFECT, NIGHT_EFFECT, GalleryError, GalleryShow
 from .gallery_effects import MAX_GIF_BYTES, NIGHT_KEYS
@@ -58,7 +59,6 @@ def default_shows(kind: str | None) -> dict[str, GalleryShow]:
     }
 
 
-
 ITEMS = vol.All([str], vol.Length(min=1, max=gallery.MAX_ITEMS))
 INTERVAL = vol.Any(None, vol.All(int, vol.Range(min=0, max=gallery.MAX_INTERVAL)))
 
@@ -78,6 +78,19 @@ class _GalleryData:
         self.subscribers: dict[str, list[Callable[[IDEALLEDInstance], None]]] = {}
         # Tells the cards to read the library again
         self.library_version = 0
+        self.card_registered = False
+        self._loaded = False
+        self._load_lock = asyncio.Lock()
+
+    async def load(self, hass: HomeAssistant) -> None:
+        """Draw and read the effects when they are first asked for."""
+        async with self._load_lock:
+            if self._loaded:
+                return
+            await hass.async_add_executor_job(self.library.load)
+            self._loaded = True
+        for device in self.devices.values():
+            device.own_effects = self.library.own
 
     def save(self) -> None:
         self.store.async_delay_save(
@@ -128,6 +141,14 @@ class _GalleryData:
 
 
 async def async_setup_gallery(hass: HomeAssistant) -> None:
+    """Load the presets and register the commands.
+
+    The effects are drawn when first needed (_GalleryData.load), and the card
+    is loaded on dashboards once there is a light for it (async_attach_device).
+    """
+    if not gallery_effects.HAS_PILLOW:
+        _LOGGER.warning("Pillow is not installed, so there is no gallery; the lights work without it")
+        return
     store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
     try:
         stored = await store.async_load()
@@ -135,7 +156,6 @@ async def async_setup_gallery(hass: HomeAssistant) -> None:
         _LOGGER.exception("Could not load the stored gallery; starting empty")
         stored = None
     library = GalleryLibrary(Path(hass.config.path(FOLDER)))
-    await hass.async_add_executor_job(library.load)
     hass.data[DATA_GALLERY] = _GalleryData(store, stored if isinstance(stored, dict) else {}, library)
     for command in (
         ws_subscribe, ws_library, ws_patterns, ws_play, ws_stop, ws_preset_save, ws_preset_delete, ws_gif_add,
@@ -145,7 +165,13 @@ async def async_setup_gallery(hass: HomeAssistant) -> None:
     hass.services.async_register(
         DOMAIN, SERVICE_PRESETS, _async_presets, schema=vol.Schema({}), supports_response=SupportsResponse.ONLY
     )
-    await paint_api.async_register_card(hass, CARD_FILE, CARD_URL)
+
+
+async def _async_register_card(hass: HomeAssistant) -> None:
+    try:
+        await paint_api.async_register_card(hass, CARD_FILE, CARD_URL)
+    except Exception:  # noqa: BLE001 - the lights must work without the card
+        _LOGGER.exception("Could not register the gallery card")
 
 
 @callback
@@ -159,6 +185,7 @@ def async_attach_device(hass: HomeAssistant, device: IDEALLEDInstance) -> Callab
         return lambda: None
     data.devices[device.mac] = device
     device.own_effects = data.library.own
+    device.load_own_effects = lambda: data.load(hass)
     stored = data.lights.get(device.mac) or {}
     device.gallery_shows = {
         mode: show for mode, value in (stored.get("shows") or {}).items()
@@ -172,6 +199,9 @@ def async_attach_device(hass: HomeAssistant, device: IDEALLEDInstance) -> Callab
         # The kind of light is known once it was heard, maybe only after this
         nonlocal waiting
         if device.supports_gallery:
+            if not data.card_registered:
+                data.card_registered = True
+                hass.async_create_task(_async_register_card(hass))
             for mode, show in default_shows(device.gallery_kind).items():
                 device.gallery_shows.setdefault(mode, show)
         if waiting and device.supports_gallery:
@@ -283,6 +313,15 @@ def _lookup(
     return data, device
 
 
+async def _lookup_loaded(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any], policy: str
+) -> tuple[_GalleryData, IDEALLEDInstance] | None:
+    """_lookup for a command that needs the own effects."""
+    if (found := _lookup(hass, connection, msg, policy)) is not None:
+        await found[0].load(hass)
+    return found
+
+
 def _refuse(connection: websocket_api.ActiveConnection, msg: dict[str, Any], err: Exception) -> None:
     connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
 
@@ -317,11 +356,11 @@ def ws_subscribe(
 @websocket_api.websocket_command(
     {vol.Required("type"): f"{DOMAIN}/gallery/library", vol.Required("entity_id"): str}
 )
-@callback
-def ws_library(
+@websocket_api.async_response
+async def ws_library(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    if (found := _lookup(hass, connection, msg, POLICY_READ)) is None:
+    if (found := await _lookup_loaded(hass, connection, msg, POLICY_READ)) is None:
         return
     library = found[0].library
     kind = found[1].gallery_kind
@@ -406,11 +445,11 @@ async def ws_stop(
     vol.Required("items"): ITEMS,
     vol.Optional("interval"): INTERVAL,
 })
-@callback
-def ws_preset_save(
+@websocket_api.async_response
+async def ws_preset_save(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    if (found := _lookup(hass, connection, msg, POLICY_CONTROL)) is None:
+    if (found := await _lookup_loaded(hass, connection, msg, POLICY_CONTROL)) is None:
         return
     data = found[0]
     name = msg["name"].strip()
@@ -458,7 +497,7 @@ def ws_preset_delete(
 async def ws_gif_add(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    if (found := _lookup(hass, connection, msg, POLICY_CONTROL)) is None:
+    if (found := await _lookup_loaded(hass, connection, msg, POLICY_CONTROL)) is None:
         return
     data = found[0]
     try:
@@ -481,7 +520,7 @@ async def ws_gif_add(
 async def ws_own_delete(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    if (found := _lookup(hass, connection, msg, POLICY_CONTROL)) is None:
+    if (found := await _lookup_loaded(hass, connection, msg, POLICY_CONTROL)) is None:
         return
     data = found[0]
     try:

@@ -376,6 +376,7 @@ class IDEALLEDLight(LightEntity, RestoreEntity):
         instance = self._instance
         mode = kwargs.get(ATTR_EFFECT)
         if not kwargs and instance.gallery_mode:
+            await instance.gallery_load(instance.gallery_show)
             try:
                 gallery.check_show(instance.gallery_show, instance.own_effects)
             except gallery.GalleryError as err:
@@ -413,7 +414,15 @@ class IDEALLEDLight(LightEntity, RestoreEntity):
     async def async_added_to_hass(self) -> None:
         # Refresh when the second colour light changes the effect state
         self.async_on_remove(self._instance.register_callback(self.async_write_ha_state))
+        extra = await self.async_get_last_extra_data()
+        if extra is not None and extra.as_dict().get("joined"):
+            self._instance._joined = True
         await self._async_restore()
+
+    @property
+    def extra_restore_state_data(self) -> RestoredExtraData:
+        # The controller keeps being part of a longer strip (strip_device.py)
+        return RestoredExtraData({"joined": self._instance._joined})
 
     async def _async_restore(self) -> None:
         """A restart of Home Assistant does not touch the light: it is on if it was.

@@ -35,9 +35,9 @@ class StripMixin:
     def _init_strip(self) -> None:
         # The colours of the multicolour effects; None for the app's rainbow
         self.effect_colours: tuple[Rgb, ...] | None = None
-        # Running as part of a longer strip; None: not known (the strip keeps it
-        # over a restart of Home Assistant)
-        self._joined: bool | None = None
+        # Home Assistant made it part of a longer strip.  The controller keeps
+        # that, so light.py stores it over a restart
+        self._joined = False
         # The strips that play as one with this one, itself included, in order
         self._chain: tuple = ()
         self._chain_played_at = 0.0
@@ -46,11 +46,15 @@ class StripMixin:
     def supports_strip(self) -> bool:
         return self._command_type == "TYPE2"
 
+    @property
+    def known_led_count(self) -> int | None:
+        """The LED count from the options or the advert, never a guess (paint_led_count may be one)."""
+        return self._paint_led_count_override or (self._advert or {}).get("led_count") or None
 
     async def strip_part(self) -> None:
-        """Make the strip count its LEDs from its own first one again, as a picture needs."""
-        count = (self._advert or {}).get("led_count")
-        if self._joined is False or not count:
+        """Make a joined strip count its LEDs from its own first one again, as a picture needs."""
+        count = self.known_led_count
+        if not self._joined or not count:
             return
         await self._write(chain_packet(False, 0, (count,)))
         await asyncio.sleep(0.1)
@@ -86,6 +90,7 @@ async def play_together(
     """Show one effect on all strips, in order as one long strip when there are several.
 
     All are connected first, so they start as close together as Bluetooth allows.
+    Several strips need a known_led_count each: the controllers keep the counts.
     """
     ordered = sorted(strips, key=lambda strip: strip.mac)  # one order for everyone: no deadlock
     for strip in ordered:
@@ -96,13 +101,14 @@ async def play_together(
             if not strip.is_on or strip.state_source != "command":
                 await strip.turn_on()
         if len(strips) > 1:
-            counts = [strip.paint_led_count or 100 for strip in strips]
+            counts = [strip.known_led_count for strip in strips]
+            for strip in strips:
+                strip._joined = True  # before the writes: one may get through when another fails
             await asyncio.gather(*(
                 strip._write(chain_packet(True, index, counts)) for index, strip in enumerate(strips)
             ))
             await asyncio.sleep(0.1)
             for strip in strips:
-                strip._joined = True
                 strip._chain = tuple(strips)
         else:
             await strips[0].strip_part()
