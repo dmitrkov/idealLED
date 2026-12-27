@@ -17,7 +17,14 @@ from custom_components.ideal_led import gallery_api, gallery_device, idealled  #
 from custom_components.ideal_led.gallery import GALLERY_EFFECT, NIGHT_EFFECT  # noqa: E402
 
 from test_ha_gallery import CURTAIN_ADVERT, LIGHT, Curtain, _anims, _light, _until, fast  # noqa: E402, F401
+from homeassistant.helpers import entity_registry as er  # noqa: E402
+
 from test_ha_paint import MAC, TYPE1_ADVERT, _setup, _stop, auto_enable_custom_integrations  # noqa: E402, F401
+
+
+def _speed_entity(hass) -> str:
+    """Its ID depends on which platform is set up first."""
+    return er.async_get(hass).async_get_entity_id("number", "ideal_led", f"{MAC}_effect_speed")
 
 
 @pytest.fixture(autouse=True)
@@ -265,6 +272,6 @@ async def test_patterns_and_speed(hass, hass_ws_client, curtain, monkeypatch):
     assert curtain.cmd_packets(b"MANY")[-1][5:7] == bytes([20, 2])
     # The slider sends the effect again, faster
     await hass.services.async_call(
-        "number", "set_value", {"entity_id": "number.curtain_isp_abe09b_effect_speed", "value": 100}, blocking=True)
+        "number", "set_value", {"entity_id": _speed_entity(hass), "value": 100}, blocking=True)
     await _until(lambda: len(curtain.cmd_packets(b"MANCP")) == 2)
     assert curtain.cmd_packets(b"MANY")[-1][5:7] == bytes([10, 1])
