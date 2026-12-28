@@ -4,9 +4,9 @@ from __future__ import annotations
 import pytest
 
 try:
-    from custom_components.ideal_led import gallery, gallery_patterns
+    from custom_components.ideal_led import gallery, gallery_effects, gallery_patterns
 except ImportError:
-    from ideal_led import gallery, gallery_patterns
+    from ideal_led import gallery, gallery_effects, gallery_patterns
 
 
 @pytest.mark.parametrize("pattern", gallery_patterns.PATTERNS)
@@ -131,6 +131,27 @@ def test_meteors_are_coloured_in_every_palette(key) -> None:
         assert any(max(pixel) - min(pixel) > 60 or palette == "silver" for pixel in _pixels(f"{key}.{palette}", 5)[0])
 
 
+def test_a_meteor_has_a_long_tail_that_fades_evenly() -> None:
+    shade = gallery_patterns._meteors(1, slants=(0.0,), tail=18)(gallery_patterns._Palette(((255, 0, 0),)))
+    frames = gallery_effects.render(shade)
+    # The column of the meteor, in the frame where its head is lowest
+    lines = [[frame[(y * 20 + x) * 3] for y in range(20)] for frame in frames for x in range(20)
+             if min(frame[(19 * 20 + x) * 3:(19 * 20 + x) * 3 + 3]) > 100 or min(frame[(18 * 20 + x) * 3:(18 * 20 + x) * 3 + 3]) > 100]
+    line = max(lines, key=sum)
+    head = max(range(20), key=lambda y: line[y])
+    tail = line[:head][::-1]  # from the head up
+    assert sum(level > 40 for level in tail) >= 13
+    steps = [a - b for a, b in zip(tail, tail[1:])]
+    assert min(steps) >= 0 and max(steps) <= 0.12 * 255
+
+
+@pytest.mark.parametrize("key", METEORS)
+def test_meteors_take_their_time(key) -> None:
+    # At the usual speed 90 nothing is left out, and a loop takes 2 s instead of 1.3
+    fast = gallery.paced(gallery_patterns.make(f"{key}.ruby"), 90)
+    assert (len(fast.frames), fast.step) == (20, 1)
+
+
 def test_meteors_slant_one_way_and_cross_both_ways() -> None:
     assert _shift("meteors.gold", 2, 1) < 0.9 * _shift("meteors.gold", 2, -1)
     one, other = _shift("meteors_cross.gold", 2, 1), _shift("meteors_cross.gold", 2, -1)
@@ -157,4 +178,5 @@ def test_changing_tail_goes_through_the_palette() -> None:
                     hue = [v / top for v in pixel]
                     found += min(max(abs(a - b / max(c)) for a, b in zip(hue, c)) for c in plain) > 0.12
         return found
-    assert mixed("meteors_tail") > 3 * mixed("meteors")
+    # Tails that cross mix a little too
+    assert mixed("meteors_tail") > 2 * mixed("meteors")

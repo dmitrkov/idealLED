@@ -327,7 +327,7 @@ def _rain(coloured: bool) -> Callable[[_Palette], Shade]:
 
 
 def _meteors(
-    count: int, *, slants: tuple[float, ...] = (0.5,), tail: float = 10, wide: float = 1.2,
+    count: int, *, slants: tuple[float, ...] = (0.5,), tail: float = 18, wide: float = 1.2,
     changing: bool = False, crumbling: bool = False, sky: bool = False,
 ) -> Callable[[_Palette], Shade]:
     """Meteors with white hot heads and coloured tails.
@@ -342,7 +342,7 @@ def _meteors(
         rng.shuffle(columns)
         # A few meteors still take colours from the whole palette, not just its first ones
         colours = max(1.0, len(pal.colours) / count)
-        meteors = [((place + 0.6 * rng.random()) / count, rng.uniform(0.55, 0.80), column, slants[place % len(slants)],
+        meteors = [((place + 0.6 * rng.random()) / count, rng.uniform(0.78, 0.96), column, slants[place % len(slants)],
                     round(place * colours)) for place, column in enumerate(columns)]
         lasting = [[rng.random() for _ in range(SIZE)] for _ in range(SIZE)]
         stars = {(rng.randrange(SIZE), rng.randrange(SIZE)): rng.random() for _ in range(45)}
@@ -368,7 +368,7 @@ def _meteors(
                     continue
                 if crumbling and lasting[y][x] < 0.25 + 0.6 * part:
                     continue
-                level = min(1.0, 1.35 * (1 - part) ** 1.3) * near
+                level = (1 - part) ** 1.2 * near  # with OWN_GAMMA the eye sees an even fade
                 count_of = len(pal.colours)
                 out = _lighter(out, pal.at(colour / count_of + part * (count_of - 1) / count_of, level) if changing
                                else pal.pick(colour, level))
@@ -427,10 +427,10 @@ PATTERNS: dict[str, tuple[str, Callable[[_Palette], Shade]]] = {
     "rain_colour": ("Кольоровий дощ", _rain(True)),
     "meteors": ("Метеоритний дощ", _meteors(7)),
     "meteors_cross": ("Зустрічні метеори", _meteors(8, slants=(0.5, -0.5))),
-    "meteors_tail": ("Метеори з мінливим хвостом", _meteors(6, tail=14, wide=1.6, changing=True)),
-    "meteors_storm": ("Метеоритна злива", _meteors(16, slants=(0.25,), tail=8)),
-    "meteors_big": ("Вогняні кулі", _meteors(4, slants=(0.4, -0.3), tail=13, wide=2.8)),
-    "meteors_crumble": ("Метеори, що розсипаються", _meteors(7, tail=13, crumbling=True)),
+    "meteors_tail": ("Метеори з мінливим хвостом", _meteors(6, tail=22, wide=1.6, changing=True)),
+    "meteors_storm": ("Метеоритна злива", _meteors(14, slants=(0.25,), tail=14)),
+    "meteors_big": ("Вогняні кулі", _meteors(4, slants=(0.4, -0.3), tail=20, wide=2.8)),
+    "meteors_crumble": ("Метеори, що розсипаються", _meteors(7, tail=20, crumbling=True)),
     "meteors_sky": ("Метеори в зоряному небі", _meteors(5, slants=(0.7,), sky=True)),
     "around_flash": ("Хвилі по колу зі спалахами", _flashing(_around)),
     "around_slant_flash": ("Діагональ зі спалахами", _flashing(_around_slant)),
@@ -455,7 +455,8 @@ def make(key: str) -> OwnEffect:
     pattern, palette = split(key)
     name, draw = PATTERNS[pattern]
     label, colours = PALETTES[palette]
-    return OwnEffect(f"{name} · {label}", render(draw(_Palette(colours))), step=2)
+    # Meteors go slower than the rest, so a fast setting leaves none of their frames out
+    return OwnEffect(f"{name} · {label}", render(draw(_Palette(colours))), step=3 if pattern.startswith("meteors") else 2)
 
 
 class OwnEffects(dict):
