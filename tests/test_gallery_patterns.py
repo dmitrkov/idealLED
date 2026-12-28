@@ -92,3 +92,69 @@ def test_rain_runs_down_every_line_in_its_own_time() -> None:
     assert drops and all(min(drop) > 200 for drop in drops)
     colours = {frame[i:i + 3] for frame in gallery_patterns.make("rain_colour.rainbow").frames for i in range(0, 1200, 3) if max(frame[i:i + 3]) > 210}
     assert len({max(range(3), key=lambda c: drop[c]) for drop in colours}) == 3
+
+
+METEORS = [key for key in gallery_patterns.PATTERNS if key.startswith("meteors")]
+
+
+def _pixels(key, frame=None):
+    """RGB by frame, or of one frame."""
+    frames = gallery_patterns.make(key).frames
+    return [[tuple(f[i:i + 3]) for i in range(0, 1200, 3)] for f in (frames if frame is None else [frames[frame]])]
+
+
+def _shift(key, down, right):
+    """How badly each frame, moved so far, fits the next one."""
+    frames = _levels(key)
+    return sum(abs(a[y][x] - b[y + down][(x + right) % 20])
+               for a, b in zip(frames, frames[1:]) for y in range(2, 16) for x in range(20))
+
+
+def test_there_are_seven_meteor_showers() -> None:
+    assert len(METEORS) == 7
+
+
+@pytest.mark.parametrize("key", METEORS)
+def test_meteors_fall_and_have_white_hot_heads(key) -> None:
+    assert _shift(f"{key}.ruby", 2, 0) < _shift(f"{key}.ruby", -2, 0)
+    # Ruby has no colour near white, so these are heads.  Also at a high speed, which leaves frames out
+    hot = [sum(min(pixel) > 140 for pixel in frame) for frame in _pixels(f"{key}.ruby")]
+    assert sum(count > 0 for count in hot) >= 18 and max(hot) <= 40
+
+
+@pytest.mark.parametrize("key", METEORS)
+def test_meteors_are_coloured_in_every_palette(key) -> None:
+    bright = [pixel for frame in _pixels(f"{key}.rainbow") for pixel in frame if max(pixel) > 110 and min(pixel) < 40]
+    # Four fireballs show four of the seven colours, the others all of them
+    assert len({max(range(3), key=lambda c: pixel[c]) for pixel in bright}) >= (2 if key == "meteors_big" else 3)
+    for palette in gallery_patterns.PALETTES:
+        assert any(max(pixel) - min(pixel) > 60 or palette == "silver" for pixel in _pixels(f"{key}.{palette}", 5)[0])
+
+
+def test_meteors_slant_one_way_and_cross_both_ways() -> None:
+    assert _shift("meteors.gold", 2, 1) < 0.9 * _shift("meteors.gold", 2, -1)
+    one, other = _shift("meteors_cross.gold", 2, 1), _shift("meteors_cross.gold", 2, -1)
+    assert 0.8 < one / other < 1.25
+
+
+def test_meteor_showers_differ_in_strength() -> None:
+    def lit(key):
+        return sum(max(pixel) > 100 for frame in _pixels(f"{key}.gold") for pixel in frame)
+    assert lit("meteors_storm") > 1.3 * lit("meteors")
+    # A crumbling tail is the same tail with gaps
+    assert 0.35 * lit("meteors") < lit("meteors_crumble") < 0.85 * lit("meteors")
+
+
+def test_changing_tail_goes_through_the_palette() -> None:
+    def mixed(key):
+        """Colours between two of the palette, away from the heads."""
+        plain = [tuple(v / 255 for v in colour) for colour in gallery_patterns.PALETTES["rainbow"][1]]
+        found = 0
+        for frame in _pixels(f"{key}.rainbow"):
+            for pixel in frame:
+                top = max(pixel)
+                if top > 100 and min(pixel) < 30:
+                    hue = [v / top for v in pixel]
+                    found += min(max(abs(a - b / max(c)) for a, b in zip(hue, c)) for c in plain) > 0.12
+        return found
+    assert mixed("meteors_tail") > 3 * mixed("meteors")

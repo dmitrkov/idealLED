@@ -186,7 +186,7 @@ Across the top are five tabs, and each one is a different source of effects:
 | Tab | What is in it |
 |---|---|
 | Gallery | The app's own 57 built-in animations.  A tree is offered the ones that read on a cone: no faces, hearts or figures |
-| Patterns | 15 patterns drawn by the integration, each in any of 19 colour palettes |
+| Patterns | 42 patterns drawn by the integration, seven of them meteor showers, each in any of 19 colour palettes |
 | Own | GIFs you have added yourself, and the effects drawn for you |
 | Night | A handful of slow, warm effects, with their own brightness that the light remembers separately |
 | Presets | Shows you have saved, to play again from the card or from an automation |

@@ -326,6 +326,57 @@ def _rain(coloured: bool) -> Callable[[_Palette], Shade]:
     return draw
 
 
+def _meteors(
+    count: int, *, slants: tuple[float, ...] = (0.5,), tail: float = 10, wide: float = 1.2,
+    changing: bool = False, crumbling: bool = False, sky: bool = False,
+) -> Callable[[_Palette], Shade]:
+    """Meteors with white hot heads and coloured tails.
+
+    slants: columns to the right per row, taken in turn.  changing: the tail runs
+    through the palette.  crumbling: the tail breaks into sparks.  sky: over stars.
+    """
+    def draw(pal: _Palette) -> Shade:
+        rng = random.Random(53)
+        # Spread over the loop and around the tree, so neither a moment nor a side stays empty
+        columns = [(place + 0.7 * rng.random()) * SIZE / count for place in range(count)]
+        rng.shuffle(columns)
+        # A few meteors still take colours from the whole palette, not just its first ones
+        colours = max(1.0, len(pal.colours) / count)
+        meteors = [((place + 0.6 * rng.random()) / count, rng.uniform(0.55, 0.80), column, slants[place % len(slants)],
+                    round(place * colours)) for place, column in enumerate(columns)]
+        lasting = [[rng.random() for _ in range(SIZE)] for _ in range(SIZE)]
+        stars = {(rng.randrange(SIZE), rng.randrange(SIZE)): rng.random() for _ in range(45)}
+
+        def shade(t, x, y):
+            out = pal.at(t + x / SIZE, 0.16) if sky else pal.pick(0, 0.13)
+            if sky and (x, y) in stars:
+                out = _lighter(out, tuple(0.55 * _wave(t + stars[(x, y)]) ** 3 for _ in range(3)))
+            for start, takes, column, slant, colour in meteors:
+                age = (t - start) % 1.0
+                behind = age / takes * (SIZE + tail) - y
+                if age >= takes or not 0 <= behind < tail:
+                    continue
+                part = behind / tail
+                # The tail narrows to a thread one column wide
+                near = 1 - _ring(x, column + slant * y) / max(1.0, wide * (1 - part))
+                if near <= 0:
+                    continue
+                near = min(1.0, 1.5 * near)
+                if behind < 1:
+                    # One row at least, whichever row the frame meets the head on
+                    out = _lighter(out, tuple((0.25 * v + 0.75) * near for v in pal.pick(colour)))
+                    continue
+                if crumbling and lasting[y][x] < 0.25 + 0.6 * part:
+                    continue
+                level = min(1.0, 1.35 * (1 - part) ** 1.3) * near
+                count_of = len(pal.colours)
+                out = _lighter(out, pal.at(colour / count_of + part * (count_of - 1) / count_of, level) if changing
+                               else pal.pick(colour, level))
+            return out
+        return shade
+    return draw
+
+
 def _flashing(draw: Callable[[_Palette], Shade]) -> Callable[[_Palette], Shade]:
     """The scene with short white flashes at random places."""
     def with_flashes(pal: _Palette) -> Shade:
@@ -374,6 +425,13 @@ PATTERNS: dict[str, tuple[str, Callable[[_Palette], Shade]]] = {
     "colours": ("Гра кольорів", _colours),
     "rain": ("Дощ", _rain(False)),
     "rain_colour": ("Кольоровий дощ", _rain(True)),
+    "meteors": ("Метеоритний дощ", _meteors(7)),
+    "meteors_cross": ("Зустрічні метеори", _meteors(8, slants=(0.5, -0.5))),
+    "meteors_tail": ("Метеори з мінливим хвостом", _meteors(6, tail=14, wide=1.6, changing=True)),
+    "meteors_storm": ("Метеоритна злива", _meteors(16, slants=(0.25,), tail=8)),
+    "meteors_big": ("Вогняні кулі", _meteors(4, slants=(0.4, -0.3), tail=13, wide=2.8)),
+    "meteors_crumble": ("Метеори, що розсипаються", _meteors(7, tail=13, crumbling=True)),
+    "meteors_sky": ("Метеори в зоряному небі", _meteors(5, slants=(0.7,), sky=True)),
     "around_flash": ("Хвилі по колу зі спалахами", _flashing(_around)),
     "around_slant_flash": ("Діагональ зі спалахами", _flashing(_around_slant)),
     "down_flash": ("Хвилі вниз зі спалахами", _flashing(_down)),
