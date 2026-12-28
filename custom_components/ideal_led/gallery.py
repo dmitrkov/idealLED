@@ -29,7 +29,8 @@ SIZE = 20
 FRAME_BYTES = SIZE * SIZE * 3
 MAX_FRAMES = 20
 MIN_FRAMES = 6
-MAX_ITEMS = 57
+MAX_ITEMS = 1000  # of a show that Home Assistant changes: room for every pattern in every palette
+MAX_PLAYLIST = 57  # of one the light runs by itself
 MIN_INTERVAL = 15
 MIN_INTERVAL_OWN = 60
 MAX_INTERVAL = 86400
@@ -112,6 +113,8 @@ def check_show(show: GalleryShow, own: Collection[str]) -> None:
     if show.interval is None:
         if has_own:
             raise GalleryError("«Авто» не працює зі своїми ефектами: виберіть час показу")
+        if len(show.items) > MAX_PLAYLIST:
+            raise GalleryError(f"«Авто» — не більше {MAX_PLAYLIST} ефектів: виберіть час показу")
         return
     minimum = MIN_INTERVAL_OWN if has_own else MIN_INTERVAL
     if not minimum <= show.interval <= MAX_INTERVAL:

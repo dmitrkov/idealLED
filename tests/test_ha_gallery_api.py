@@ -15,7 +15,9 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError 
 from homeassistant.helpers import entity_registry as er  # noqa: E402
 from PIL import Image  # noqa: E402
 
-from custom_components.ideal_led import gallery_api, gallery_device, gallery_effects, gallery_library  # noqa: E402
+from custom_components.ideal_led import (  # noqa: E402
+    gallery_api, gallery_device, gallery_effects, gallery_library, gallery_patterns,
+)
 from custom_components.ideal_led.gallery import GALLERY_EFFECT, NIGHT_EFFECT  # noqa: E402
 
 from test_ha_gallery import CURTAIN_ADVERT, LIGHT, Curtain, _anims, _light, _until, fast  # noqa: E402, F401
@@ -129,6 +131,13 @@ async def test_presets_are_readable_by_scripts(hass, hass_ws_client, curtain):
     client = await hass_ws_client(hass)
     await _ask(client, "preset_save", name="Свято", items=["49", "my:snow"], interval=60)
     assert await presets() == {"presets": {"Свято": {"items": ["49", "my:snow"], "interval": 60}}}
+
+    # Every meteor shower in every palette
+    many = [f"my:{pattern}.{palette}" for pattern in gallery_patterns.PATTERNS if pattern.startswith("meteors")
+            for palette in gallery_patterns.PALETTES]
+    answer, _ = await _ask(client, "preset_save", name="Метеори", items=many, interval=180)
+    assert answer["success"], answer
+    assert (await presets())["presets"]["Метеори"]["items"] == many and len(many) == 133
 
 
 async def test_gif_is_added_and_deleted(hass, hass_ws_client, curtain, folder):

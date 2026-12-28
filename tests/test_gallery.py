@@ -53,6 +53,14 @@ def test_not_playable(show) -> None:
         gallery.check_show(show, {"snow"})
 
 
+def test_a_show_changed_by_home_assistant_may_be_long() -> None:
+    # The light's own playlist holds 57 (refused above); a pattern in every palette is far more
+    gallery.check_show(GalleryShow(("50", "my:snow") * 76, 180), {"snow"})
+    gallery.check_show(GalleryShow(("50",) * 58, 30), {})
+    with pytest.raises(gallery.GalleryError, match="1000"):
+        gallery.check_show(GalleryShow(("50",) * 1001, 30), {})
+
+
 def test_show_storage() -> None:
     show = GalleryShow(("50", "my:snow"), 60, "Свято")
     assert GalleryShow.from_dict(show.to_dict()) == show
