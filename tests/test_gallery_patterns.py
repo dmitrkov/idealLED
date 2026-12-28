@@ -95,6 +95,7 @@ def test_rain_runs_down_every_line_in_its_own_time() -> None:
 
 
 METEORS = [key for key in gallery_patterns.PATTERNS if key.startswith("meteors")]
+VIBES = [key for key in gallery_patterns.PATTERNS if key.startswith("vibes")]
 
 
 def _pixels(key, frame=None):
@@ -145,8 +146,8 @@ def test_a_meteor_has_a_long_tail_that_fades_evenly() -> None:
     assert min(steps) >= 0 and max(steps) <= 0.12 * 255
 
 
-@pytest.mark.parametrize("key", METEORS)
-def test_meteors_take_their_time(key) -> None:
+@pytest.mark.parametrize("key", METEORS + VIBES)
+def test_meteors_and_vibrations_take_their_time(key) -> None:
     # At the usual speed 90 nothing is left out, and a loop takes 2 s instead of 1.3
     fast = gallery.paced(gallery_patterns.make(f"{key}.ruby"), 90)
     assert (len(fast.frames), fast.step) == (20, 1)
@@ -180,3 +181,57 @@ def test_changing_tail_goes_through_the_palette() -> None:
         return found
     # Tails that cross mix a little too
     assert mixed("meteors_tail") > 2 * mixed("meteors")
+
+
+def _lit_rows(key, column=0):
+    """For every frame, the brightest row of a column."""
+    return [max(range(20), key=lambda y: frame[y][column]) for frame in _levels(key)]
+
+
+def test_there_are_seven_vibrations() -> None:
+    assert len(VIBES) == 7
+
+
+@pytest.mark.parametrize("key", VIBES)
+def test_vibrations_are_coloured_and_moving_in_every_palette(key) -> None:
+    for palette in gallery_patterns.PALETTES:
+        frames = _pixels(f"{key}.{palette}")
+        assert any(max(pixel) - min(pixel) > 60 or palette == "silver" for pixel in frames[5])
+        # A vibration is seen when the light changes well at many places
+        swing = [max(sum(frame[i]) for frame in frames) - min(sum(frame[i]) for frame in frames) for i in range(400)]
+        assert sum(value > 100 for value in swing) > 120
+
+
+def test_strings_swing_to_both_sides_between_fixed_ends() -> None:
+    def places(row):
+        """Where the first string is, frame by frame."""
+        return {max(range(5), key=lambda x: frame[row][x]) for frame in _levels("vibes_strings.gold")}
+    assert len(places(0)) == len(places(19)) == 1
+    assert len(places(10)) >= 3
+
+
+def test_sound_wave_goes_up_and_down_around_the_tree() -> None:
+    rows = _lit_rows("vibes_sound.gold")
+    assert min(rows) <= 5 and max(rows) >= 14
+
+
+def test_bass_beats_from_the_middle() -> None:
+    frames = _levels("vibes_bass.gold")
+    assert all(frame[y] == frame[19 - y] for frame in frames for y in range(10))
+    totals = [sum(map(sum, frame)) for frame in frames]
+    # Not more than two beats a second at the usual speed
+    peaks = sum(totals[i] > totals[i - 1] and totals[i] >= totals[(i + 1) % 20] for i in range(20))
+    assert max(totals) > 1.5 * min(totals) and 2 <= peaks <= 4
+
+
+def test_shaking_comes_and_goes() -> None:
+    frames = _levels("vibes_shake.gold")
+    moves = [sum(abs(a[y][x] - b[y][x]) for y in range(20) for x in range(20)) for a, b in zip(frames, frames[1:])]
+    assert max(moves) > 3 * min(moves)
+
+
+def test_resonance_has_loud_and_quiet_places_that_travel_down() -> None:
+    loud = [[sum(sum(frame[(y + k) % 20]) for k in range(5)) for y in range(20)] for frame in _levels("vibes_resonance.gold")]
+    assert all(max(rows) > 2 * min(rows) for rows in loud)
+    tops = [max(range(20), key=lambda y: rows[y]) for rows in loud]
+    assert sum((b - a) % 20 for a, b in zip(tops, tops[1:] + tops[:1])) == 20

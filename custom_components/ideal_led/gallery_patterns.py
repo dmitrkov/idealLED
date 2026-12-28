@@ -377,6 +377,94 @@ def _meteors(
     return draw
 
 
+# -- vibrations: things that swing in place, beat and shake -------------------
+
+def _vibes_strings(pal: _Palette) -> Shade:
+    """Four strings from top to bottom, fixed at both ends, each with its own tone."""
+    tones = ((1, 2, 0.05), (2, 3, 0.3), (1, 3, 0.55), (3, 4, 0.8))  # half waves, swings per loop, phase
+
+    def shade(t, x, y):
+        out = pal.pick(0, 0.13)
+        for string, (halves, swings, phase) in enumerate(tones):
+            shape = math.sin(math.pi * halves * y / (SIZE - 1))
+            off = _ring(x, 2 + 5 * string + 2.3 * shape * math.sin(TAU * (swings * t + phase)))
+            # A swinging part of a string looks wide and pale, as a real one does
+            blur = 0.30 * math.exp(-(_ring(x, 2 + 5 * string) / (0.6 + 2 * abs(shape))) ** 2)
+            out = _lighter(out, pal.pick(string, max(blur, math.exp(-(off / 0.75) ** 2))))
+        return out
+    return shade
+
+
+def _vibes_sound(pal: _Palette) -> Shade:
+    """The line of an oscilloscope and its mirror image."""
+    def shade(t, x, y):
+        a = TAU * x / SIZE
+        loud = 0.80 + 0.20 * math.sin(TAU * 2 * t + 0.6)
+        line = loud * (5.5 * math.sin(2 * a - TAU * t) + 3.5 * math.sin(3 * a + TAU * 2 * t))
+        up = y - (SIZE - 1) / 2
+        out = pal.at(y / SIZE + t, 0.16 + 0.14 * (abs(up) < abs(line)))
+        out = _lighter(out, pal.pick(1, 0.6 * math.exp(-((up + line) / 1.2) ** 2)))
+        return _lighter(out, pal.pick(0, math.exp(-((up - line) / 1.3) ** 2)))
+    return shade
+
+
+def _vibes_ripples(pal: _Palette) -> Shade:
+    """Rings from two places, which add up here and cancel out there."""
+    def shade(t, x, y):
+        one, two = math.hypot(_ring(x, 4), y - 5), math.hypot(_ring(x, 14), y - 14)
+        value = math.sin(TAU * (one / 6 - 2 * t)) + math.sin(TAU * (two / 6 - 2 * t))
+        return pal.at((one + two) / 40 + t, 0.13 + 0.87 * max(0.0, value / 2) ** 1.2)
+    return shade
+
+
+def _vibes_bass(pal: _Palette) -> Shade:
+    """Beats that spread from the middle up and down, every other one weaker."""
+    beats = ((0.02, 1.0), (0.27, 0.6), (0.52, 1.0), (0.77, 0.6))
+
+    def shade(t, x, y):
+        far = abs(y - (SIZE - 1) / 2)
+        out = pal.pick(0, 0.13)
+        for beat, (start, strong) in enumerate(beats):
+            age = (t - start) % 1.0 / 0.45
+            if age < 1:
+                front = 11 * age ** 0.7
+                level = strong * (1 - age) ** 0.8 * (1.0 if far <= front else math.exp(-((far - front) / 1.2) ** 2))
+                out = _lighter(out, pal.at(beat / 4 + far / 24, level))
+        return out
+    return shade
+
+
+def _vibes_chladni(pal: _Palette) -> Shade:
+    """Sand on a sounding plate: it lies where the plate stands still."""
+    def shade(t, x, y):
+        a, b = TAU * x / SIZE, math.pi * y / (SIZE - 1)
+        one = math.cos(2 * a) * math.cos(3 * b) + 0.35 * math.cos(b)
+        two = math.cos(3 * a) * math.cos(2 * b) - 0.35 * math.cos(4 * b)
+        value = math.cos(TAU * t) * one + math.sin(TAU * t) * two
+        return pal.at(y / 30 + t, 0.13 + 0.87 * math.exp(-(value / 0.28) ** 2))
+    return shade
+
+
+def _vibes_shake(pal: _Palette) -> Shade:
+    """Rings that start to tremble, shake hard and calm down."""
+    def shade(t, x, y):
+        a = TAU * x / SIZE
+        hard = math.sin(math.pi * t) ** 4
+        place = (y + 2.6 * hard * math.sin(2 * a + TAU * 6 * t) + 0.5 * math.sin(a + TAU * t)) / 5
+        middle = 2 * abs(place % 1.0 - 0.5)
+        return pal.pick(math.floor(place), 0.13 + 0.87 * (1 - middle ** 2) ** 1.5)
+    return shade
+
+
+def _vibes_resonance(pal: _Palette) -> Shade:
+    """Two close tones: together they swell and die away, and the swells travel down."""
+    def shade(t, x, y):
+        slant = math.sin(TAU * x / SIZE) / 12
+        value = math.sin(TAU * (y / 4 - 3 * t + slant)) + math.sin(TAU * (y / 5 - 2 * t + slant))
+        return pal.at(y / SIZE - t, 0.13 + 0.87 * (abs(value) / 2) ** 1.3)
+    return shade
+
+
 def _flashing(draw: Callable[[_Palette], Shade]) -> Callable[[_Palette], Shade]:
     """The scene with short white flashes at random places."""
     def with_flashes(pal: _Palette) -> Shade:
@@ -432,6 +520,13 @@ PATTERNS: dict[str, tuple[str, Callable[[_Palette], Shade]]] = {
     "meteors_big": ("Вогняні кулі", _meteors(4, slants=(0.4, -0.3), tail=20, wide=2.8)),
     "meteors_crumble": ("Метеори, що розсипаються", _meteors(7, tail=20, crumbling=True)),
     "meteors_sky": ("Метеори в зоряному небі", _meteors(5, slants=(0.7,), sky=True)),
+    "vibes_strings": ("Струни", _vibes_strings),
+    "vibes_sound": ("Звукова хвиля", _vibes_sound),
+    "vibes_ripples": ("Брижі", _vibes_ripples),
+    "vibes_bass": ("Бас", _vibes_bass),
+    "vibes_chladni": ("Фігури Хладні", _vibes_chladni),
+    "vibes_shake": ("Тремтіння", _vibes_shake),
+    "vibes_resonance": ("Резонанс", _vibes_resonance),
     "around_flash": ("Хвилі по колу зі спалахами", _flashing(_around)),
     "around_slant_flash": ("Діагональ зі спалахами", _flashing(_around_slant)),
     "down_flash": ("Хвилі вниз зі спалахами", _flashing(_down)),
@@ -455,8 +550,8 @@ def make(key: str) -> OwnEffect:
     pattern, palette = split(key)
     name, draw = PATTERNS[pattern]
     label, colours = PALETTES[palette]
-    # Meteors go slower than the rest, so a fast setting leaves none of their frames out
-    return OwnEffect(f"{name} · {label}", render(draw(_Palette(colours))), step=3 if pattern.startswith("meteors") else 2)
+    # Meteors and vibrations go slower than the rest, so a fast setting leaves none of their frames out
+    return OwnEffect(f"{name} · {label}", render(draw(_Palette(colours))), step=3 if pattern.startswith(("meteors", "vibes")) else 2)
 
 
 class OwnEffects(dict):
