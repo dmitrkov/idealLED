@@ -272,7 +272,7 @@ What this changes for lights that already work:
 - Silence only counts while the adapter or proxy that last heard the light is working, that is, it still hears other devices.  So a restarting proxy changes nothing, but a power cut is also missed when the proxy loses power with the light, or when it hears no other Bluetooth device.
 - **TYPE1 lights are `assumed_state`**, because they answer nothing to on and off.  Dashboards show separate on and off buttons for them instead of a switch.
 - **On and off can fail with an error.**  A TYPE2 light that confirms these commands gets them up to 3 times; without a confirmation the action fails and the state is `unknown`.  Lights that never confirm work as before.
-- **After a restart of Home Assistant** a light that was on is shown as on, with its brightness, colours and effect, and the effect speed is kept.  Nothing is sent to the light.
+- **After a restart of Home Assistant** a light that was on is shown as on, with its brightness, colours and effect, and the effect speed is kept.  Nothing is sent to the light, and it is not even connected to: the controller starts its last effect again after every new connection, so a light that was off would light up.
 
 ## Not supported
 

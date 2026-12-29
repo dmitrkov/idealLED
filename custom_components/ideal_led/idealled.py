@@ -21,7 +21,6 @@ from bleak_retry_connector import (
 )
 from typing import Any, TypeVar, cast, Tuple
 from collections.abc import Callable
-import traceback
 import inspect
 import logging
 import re
@@ -1394,17 +1393,16 @@ class IDEALLEDInstance(PaintMixin, GalleryMixin, StripMixin):
         await self._write_turn(packet)
         self._set_state(False, "command")
 
-    @retry_bluetooth_connection_error
     async def update(self):
-        LOGGER.debug("%s: Update in ideal led called", self.name)
-        try:
-            await self._ensure_connected()
-            self._set_state(False, None)
-        except Exception as error:
-            self._set_state(None, None)  # failed to connect, this should mark it as unavailable
-            LOGGER.error("Error getting status: %s", error)
-            track = traceback.format_exc()
-            LOGGER.debug(track)
+        """The state before any command: off if the light is in range, else unknown.
+
+        Never connects.  The light cannot report its state, and the controller
+        starts its last effect again after every new connection, so asking lit
+        up lights that were off, at every start of Home Assistant.
+        """
+        if not self._device:
+            self._device = bluetooth.async_ble_device_from_address(self._hass, self._mac)
+        self._set_state(False if self._device else None, None)
 
     async def _ensure_connected(self) -> None:
         """Ensure connection to device is established."""

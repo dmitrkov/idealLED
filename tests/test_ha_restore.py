@@ -57,6 +57,21 @@ async def test_others_start_off_as_before(hass, before):
         _stop(patches)
 
 
+@pytest.mark.parametrize("before", ["on", "off"])
+async def test_a_start_does_not_connect(hass, before):
+    """The controller re-applies its own last state after every new connection, so an off light would light up."""
+    _before(hass, before, brightness=120, effect="Effect 09")
+    fake = FakeLight()
+    _entry, _instance, patches = await _setup(hass, TYPE2_ADVERT, fake)
+    try:
+        assert fake.connections == 0
+        assert hass.states.get(LIGHT).state == before
+        await hass.services.async_call("light", "turn_off", {"entity_id": LIGHT}, blocking=True)
+        assert fake.connections > 0 and fake.names() == ["TURN"]
+    finally:
+        _stop(patches)
+
+
 @pytest.mark.parametrize(("service", "data"), [
     ("play_strip", {"effect": "Effect 09"}), ("set_paint_pattern", {"pattern": "#FF0000*5"}),
 ])

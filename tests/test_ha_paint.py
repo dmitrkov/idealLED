@@ -49,6 +49,7 @@ class FakeLight:
         # Raise on the write after this many DOODs (a dropped connection)
         self.fail_after_dood: int | None = None
         self.writes: list[tuple[str, bytes]] = []
+        self.connections = 0
         self.instance: idealled.IDEALLEDInstance | None = None
 
     def names(self) -> list[str]:
@@ -134,6 +135,7 @@ async def _setup(hass: HomeAssistant, advert: dict | None, fake: FakeLight, opti
     ble_device = SimpleNamespace(name="ISP-ABE09B", address=MAC)
 
     async def _connected(self) -> None:
+        fake.connections += 1
         fake.instance = self
         self._client = SimpleNamespace(mtu_size=fake.mtu, is_connected=False)
 

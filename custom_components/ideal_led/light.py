@@ -52,18 +52,10 @@ PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend({vol.Required(CONF_MAC): cv.string})
 
 async def async_setup_entry(hass, config_entry, async_add_devices):
     instance = hass.data[DOMAIN][config_entry.entry_id]
-    # Don't fail setup if initial update fails - this can happen at HA startup
-    # when Bluetooth proxies aren't fully ready yet. The entity will always
-    # report as available so users can attempt to control it, and the actual
-    # BLE connection will be made on-demand when a command is issued.
-    try:
-        await instance.update()
-    except Exception as err:
-        LOGGER.warning(
-            "Initial connection to %s failed (%s), will retry on first command",
-            config_entry.data.get("name", "unknown"),
-            err
-        )
+    # Bluetooth proxies may not be ready yet when Home Assistant starts. The
+    # entity always reports as available so users can attempt to control it,
+    # and the connection is made on demand when a command is issued.
+    await instance.update()
     entities = [IDEALLEDLight(instance, config_entry.data["name"], config_entry.entry_id)]
     # TYPE2 lights have two-colour styles (the "Style" effects); the second
     # colour gets its own light, available only while a style is showing.
